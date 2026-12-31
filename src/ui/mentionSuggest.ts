@@ -71,7 +71,14 @@ export class AgentMentionSuggest extends EditorSuggest<AgentContact> {
       cls: "ap-suggest-handle",
     });
     top.createSpan({
-      text: contact.provider === "codex" ? "Codex" : "AGY",
+      text:
+        contact.provider === "codex"
+          ? "Codex"
+          : contact.provider === "agy"
+            ? "AGY"
+            : contact.provider === "claude"
+              ? "Claude"
+              : "WorkBuddy",
       cls: `ap-badge ap-badge-${contact.provider}`,
     });
     if (contact.aliases.length > 0) {

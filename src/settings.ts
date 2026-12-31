@@ -20,13 +20,13 @@ export class AgentPostSettingTab extends PluginSettingTab {
     // Runtime diagnostics block
     const diagBox = containerEl.createDiv({ cls: "ap-diag-box" });
     diagBox.createEl("div", {
-      text: "点击下方「检测运行环境」验证本机 Codex 与 Antigravity CLI 连通性（直接复用已登录账号，无需 API Key）。",
+      text: "点击下方「检测运行环境」验证本机 Codex、Antigravity、Claude Code 与 WorkBuddy CLI 连通性。",
       cls: "ap-diag-text",
     });
 
     new Setting(containerEl)
       .setName("检测本机 Agent 运行环境")
-      .setDesc("自动探测 codex 与 agy CLI 路径、版本与登录态")
+      .setDesc("自动探测 codex / agy / claude / workbuddy CLI 路径、版本与登录态")
       .addButton((btn) =>
         btn
           .setButtonText("一键检测")
@@ -207,7 +207,7 @@ export class AgentPostSettingTab extends PluginSettingTab {
         })
       );
 
-    containerEl.createEl("h3", { text: "Codex 与 Antigravity CLI 适配" });
+    containerEl.createEl("h3", { text: "Agent CLI 平台适配（Codex / Antigravity / Claude Code / WorkBuddy）" });
 
     new Setting(containerEl)
       .setName("默认平台")
@@ -216,6 +216,8 @@ export class AgentPostSettingTab extends PluginSettingTab {
         d
           .addOption("codex", "Codex")
           .addOption("agy", "Antigravity (agy)")
+          .addOption("claude", "Claude Code (claude)")
+          .addOption("workbuddy", "WorkBuddy / CodeBuddy")
           .setValue(this.plugin.settings.defaultProvider)
           .onChange(async (val) => {
             this.plugin.settings.defaultProvider = val as ProviderId;
@@ -270,6 +272,58 @@ export class AgentPostSettingTab extends PluginSettingTab {
           .setValue(this.plugin.settings.agyModel)
           .onChange(async (val) => {
             this.plugin.settings.agyModel = val.trim();
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("Claude Code (claude) CLI 路径（仅存本机，留空自动探测）")
+      .setDesc("默认探测 ~/.local/bin/claude 与 PATH，支持原生 stream-json 与 --resume")
+      .addText((t) =>
+        t
+          .setPlaceholder("自动探测")
+          .setValue(this.plugin.deviceConfig.claudePath)
+          .onChange(async (val) => {
+            this.plugin.deviceConfig.claudePath = val.trim();
+            await this.plugin.saveDeviceConfig();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("Claude Code 默认模型（留空使用 CLI 默认）")
+      .setDesc("例如 sonnet、opus 或自定义网关模型 ID")
+      .addText((t) =>
+        t
+          .setPlaceholder("留空使用默认配置")
+          .setValue(this.plugin.settings.claudeModel)
+          .onChange(async (val) => {
+            this.plugin.settings.claudeModel = val.trim();
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("WorkBuddy / CodeBuddy CLI 路径（仅存本机，留空自动探测）")
+      .setDesc("自动探测 PATH 上的 codebuddy/cbc 或 WorkBuddy.app 内置 CLI（附带内置 Node 22）")
+      .addText((t) =>
+        t
+          .setPlaceholder("自动探测")
+          .setValue(this.plugin.deviceConfig.workbuddyPath)
+          .onChange(async (val) => {
+            this.plugin.deviceConfig.workbuddyPath = val.trim();
+            await this.plugin.saveDeviceConfig();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("WorkBuddy 默认模型（留空使用 CLI 默认）")
+      .setDesc("例如 auto、glm-5.1、kimi-k2.5 或 ~/.workbuddy/models.json 中的自定义模型 ID")
+      .addText((t) =>
+        t
+          .setPlaceholder("留空使用默认配置")
+          .setValue(this.plugin.settings.workbuddyModel)
+          .onChange(async (val) => {
+            this.plugin.settings.workbuddyModel = val.trim();
             await this.plugin.saveSettings();
           })
       );

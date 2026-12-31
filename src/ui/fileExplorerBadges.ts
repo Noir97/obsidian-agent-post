@@ -80,7 +80,11 @@ export function resolveThreadBadgeSpec(input: ThreadBadgeInput): ThreadBadgeSpec
         ? "Codex"
         : input.provider === "agy"
           ? "Antigravity"
-          : "Agent";
+          : input.provider === "claude"
+            ? "Claude Code"
+            : input.provider === "workbuddy"
+              ? "WorkBuddy"
+              : "Agent";
 
   const platformTag =
     input.docType === "agent-room"
@@ -89,7 +93,11 @@ export function resolveThreadBadgeSpec(input: ThreadBadgeInput): ThreadBadgeSpec
         ? "CODEX"
         : input.provider === "agy"
           ? "AGY"
-          : "AGENT";
+          : input.provider === "claude"
+            ? "CLAUDE"
+            : input.provider === "workbuddy"
+              ? "WB"
+              : "AGENT";
 
   let statusLabel = "空闲";
   let badgeText = platformTag;
@@ -426,7 +434,12 @@ export class FileExplorerStatusDecorator {
 
     const rawProvider = fm?.provider ?? contact?.provider;
     const provider: ProviderId | undefined =
-      rawProvider === "codex" || rawProvider === "agy" ? rawProvider : undefined;
+      rawProvider === "codex" ||
+      rawProvider === "agy" ||
+      rawProvider === "claude" ||
+      rawProvider === "workbuddy"
+        ? rawProvider
+        : undefined;
 
     const status = normalizeThreadStatus(fm?.status ?? contact?.status);
     const handle =

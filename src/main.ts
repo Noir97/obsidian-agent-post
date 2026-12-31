@@ -33,6 +33,8 @@ import {
 } from "./registry/device";
 import { CodexAdapter } from "./adapters/codex";
 import { AgyAdapter } from "./adapters/agy";
+import { ClaudeAdapter } from "./adapters/claude";
+import { WorkBuddyAdapter } from "./adapters/workbuddy";
 import { RelayEngine } from "./engine/relay";
 import { ExternalSyncEngine } from "./engine/sync";
 import { renderAgentHubBase } from "./protocol/bases";
@@ -175,6 +177,8 @@ export default class AgentPostPlugin extends Plugin {
   private receipts!: ReceiptStore;
   private codexAdapter!: CodexAdapter;
   private agyAdapter!: AgyAdapter;
+  private claudeAdapter!: ClaudeAdapter;
+  private workbuddyAdapter!: WorkBuddyAdapter;
   private relay!: RelayEngine;
   private syncEngine!: ExternalSyncEngine;
   private fileExplorerBadges!: FileExplorerStatusDecorator;
@@ -194,6 +198,8 @@ export default class AgentPostPlugin extends Plugin {
     this.deviceConfig = loadLocalDeviceConfig({
       codexPath: this.settings.codexPath,
       agyPath: this.settings.agyPath,
+      claudePath: this.settings.claudePath,
+      workbuddyPath: this.settings.workbuddyPath,
     });
     const vaultKey = this.app.vault.getName() || "default";
     this.savedReceiptsCache = loadLocalReceipts(
@@ -215,10 +221,16 @@ export default class AgentPostPlugin extends Plugin {
 
     this.codexAdapter = new CodexAdapter(() => this.deviceConfig.codexPath);
     this.agyAdapter = new AgyAdapter(() => this.deviceConfig.agyPath);
+    this.claudeAdapter = new ClaudeAdapter(() => this.deviceConfig.claudePath);
+    this.workbuddyAdapter = new WorkBuddyAdapter(
+      () => this.deviceConfig.workbuddyPath
+    );
 
     const adapters = {
       codex: this.codexAdapter,
       agy: this.agyAdapter,
+      claude: this.claudeAdapter,
+      workbuddy: this.workbuddyAdapter,
     };
 
     this.relay = new RelayEngine(
@@ -525,10 +537,19 @@ export default class AgentPostPlugin extends Plugin {
     }
   }
 
+  private getAdapter(provider: ProviderId) {
+    if (provider === "codex") return this.codexAdapter;
+    if (provider === "agy") return this.agyAdapter;
+    if (provider === "claude") return this.claudeAdapter;
+    return this.workbuddyAdapter;
+  }
+
   async detectRuntimes(): Promise<RuntimeStatus[]> {
     return Promise.all([
       this.codexAdapter.detectRuntime(),
       this.agyAdapter.detectRuntime(),
+      this.claudeAdapter.detectRuntime(),
+      this.workbuddyAdapter.detectRuntime(),
     ]);
   }
 
@@ -738,7 +759,16 @@ export default class AgentPostPlugin extends Plugin {
     if (merged.length === 0) return;
 
     const existingThreadMap = new Map<string, string>();
-    const existingHandles = new Set<string>(["codex", "agy", "antigravity"]);
+    const existingHandles = new Set<string>([
+      "codex",
+      "agy",
+      "antigravity",
+      "claude",
+      "cc",
+      "workbuddy",
+      "wb",
+      "codebuddy",
+    ]);
     for (const c of this.contacts.listAll(false)) {
       if (c.threadId) existingThreadMap.set(c.threadId, c.handle);
       existingHandles.add(c.handle.toLowerCase());
@@ -757,16 +787,24 @@ export default class AgentPostPlugin extends Plugin {
   }
 
   private async fetchMergedExternalThreads() {
-    new Notice("正在读取本机 Codex 与 Antigravity 外部会话...");
-    const [codexThreads, agyThreads] = await Promise.all([
-      this.codexAdapter.listExternalThreads(300).catch(() => []),
-      this.agyAdapter.listExternalThreads(300).catch(() => []),
-    ]);
-    const merged = [...codexThreads, ...agyThreads].sort(
-      (a, b) => b.updatedAt - a.updatedAt
-    );
+    new Notice("正在读取本机 Codex / Antigravity / Claude Code / WorkBuddy 外部会话...");
+    const [codexThreads, agyThreads, claudeThreads, wbThreads] =
+      await Promise.all([
+        this.codexAdapter.listExternalThreads(300).catch(() => []),
+        this.agyAdapter.listExternalThreads(300).catch(() => []),
+        this.claudeAdapter.listExternalThreads(300).catch(() => []),
+        this.workbuddyAdapter.listExternalThreads(300).catch(() => []),
+      ]);
+    const merged = [
+      ...codexThreads,
+      ...agyThreads,
+      ...claudeThreads,
+      ...wbThreads,
+    ].sort((a, b) => b.updatedAt - a.updatedAt);
     if (merged.length === 0) {
-      new Notice("未检测到本机外部会话，请先在设置中检查 Codex / AGY 路径。");
+      new Notice(
+        "未检测到本机外部会话，请先在设置中检查 Codex / AGY / Claude / WorkBuddy 路径。"
+      );
     }
     return merged;
   }
@@ -879,13 +917,19 @@ export default class AgentPostPlugin extends Plugin {
         if (!contact) return false;
         if (!checking) {
           void (async () => {
-            const [codexThreads, agyThreads] = await Promise.all([
-              this.codexAdapter.listExternalThreads(80).catch(() => []),
-              this.agyAdapter.listExternalThreads(80).catch(() => []),
-            ]);
-            const merged = [...codexThreads, ...agyThreads].sort(
-              (a, b) => b.updatedAt - a.updatedAt
-            );
+            const [codexThreads, agyThreads, claudeThreads, wbThreads] =
+              await Promise.all([
+                this.codexAdapter.listExternalThreads(80).catch(() => []),
+                this.agyAdapter.listExternalThreads(80).catch(() => []),
+                this.claudeAdapter.listExternalThreads(80).catch(() => []),
+                this.workbuddyAdapter.listExternalThreads(80).catch(() => []),
+              ]);
+            const merged = [
+              ...codexThreads,
+              ...agyThreads,
+              ...claudeThreads,
+              ...wbThreads,
+            ].sort((a, b) => b.updatedAt - a.updatedAt);
             new ExternalThreadPickerModal(this.app, merged, async (chosen) => {
               await this.vaultBridge.process(file.path, (doc) =>
                 updateFrontmatter(doc, {
@@ -1437,8 +1481,7 @@ export default class AgentPostPlugin extends Plugin {
       return false;
     }
 
-    const adapter =
-      summary.provider === "codex" ? this.codexAdapter : this.agyAdapter;
+    const adapter = this.getAdapter(summary.provider);
     const limit =
       opts.syncMode === "full" ? 40 : opts.syncMode === "recent" ? 10 : 0;
 
@@ -2020,8 +2063,7 @@ export default class AgentPostPlugin extends Plugin {
     for (const contact of this.contacts.listAll(false)) {
       if (!contact.filePath || contact.hostId || contact.host) continue;
       if (!contact.threadId) continue;
-      const adapter =
-        contact.provider === "codex" ? this.codexAdapter : this.agyAdapter;
+      const adapter = this.getAdapter(contact.provider);
       const owns = await adapter.hasLocalThread(contact.threadId).catch(() => false);
       if (!owns) continue;
       if (!(await this.vaultBridge.exists(contact.filePath))) continue;
@@ -2043,7 +2085,7 @@ export default class AgentPostPlugin extends Plugin {
     oldThreadId: string,
     provider: ProviderId
   ): Promise<void> {
-    const adapter = provider === "codex" ? this.codexAdapter : this.agyAdapter;
+    const adapter = this.getAdapter(provider);
     const hasLocal = oldThreadId
       ? await adapter.hasLocalThread(oldThreadId).catch(() => false)
       : false;
@@ -2095,6 +2137,8 @@ export default class AgentPostPlugin extends Plugin {
       ...this.settings,
       codexPath: "",
       agyPath: "",
+      claudePath: "",
+      workbuddyPath: "",
     };
     const payload: PersistedPluginData = {
       settings: sharedSettings,

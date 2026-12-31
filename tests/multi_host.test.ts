@@ -20,6 +20,8 @@ const HOST_A: LocalDeviceConfig = {
   role: "runner",
   codexPath: "",
   agyPath: "",
+  claudePath: "",
+  workbuddyPath: "",
 };
 
 const HOST_B: LocalDeviceConfig = {
@@ -28,6 +30,8 @@ const HOST_B: LocalDeviceConfig = {
   role: "runner",
   codexPath: "",
   agyPath: "",
+  claudePath: "",
+  workbuddyPath: "",
 };
 
 const CLIENT_C: LocalDeviceConfig = {
@@ -36,6 +40,8 @@ const CLIENT_C: LocalDeviceConfig = {
   role: "client",
   codexPath: "",
   agyPath: "",
+  claudePath: "",
+  workbuddyPath: "",
 };
 
 class SimpleVault implements VaultBridge {

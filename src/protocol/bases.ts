@@ -11,7 +11,7 @@ export function renderAgentHubBase(): string {
 formulas:
   mention: 'if(handle, "@" + handle, file.basename)'
   status_badge: 'if(status == "running", "⏳ 运行中", if(status == "unread", "🔵 未读", if(status == "waiting", "🚦 待放行", if(status == "error", "⚠️ 异常", if(status == "idle", "✅ 空闲", "📝 待配置")))))'
-  platform_badge: 'if(provider == "codex", "Codex", if(provider == "agy", "Antigravity", if(type == "agent-room", "Room", "未绑定")))'
+  platform_badge: 'if(provider == "codex", "Codex", if(provider == "agy", "Antigravity", if(provider == "claude", "Claude Code", if(provider == "workbuddy", "WorkBuddy", if(type == "agent-room", "Room", "未绑定")))))'
 
 properties:
   formula.mention:

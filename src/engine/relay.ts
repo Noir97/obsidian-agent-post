@@ -86,7 +86,7 @@ export class RelayEngine {
     private vault: VaultBridge,
     private contacts: ContactsRegistry,
     private receipts: ReceiptStore,
-    private adapters: Record<ProviderId, AgentAdapter>,
+    private adapters: Partial<Record<ProviderId, AgentAdapter>>,
     private getSettings: () => AgentPostSettings,
     private hooks: RelayEventHooks = {},
     private getDeviceConfig?: () => LocalDeviceConfig
@@ -530,6 +530,10 @@ export class RelayEngine {
       }
 
       const adapter = this.adapters[contact.provider];
+      if (!adapter) {
+        lastError = `未注册平台适配器：${contact.provider}`;
+        continue;
+      }
       const runKey =
         ownedTargets.length === 1
           ? trigger.receiptKey
@@ -605,7 +609,11 @@ export class RelayEngine {
         const model =
           contact.provider === "codex"
             ? settings.codexModel || undefined
-            : settings.agyModel || undefined;
+            : contact.provider === "agy"
+              ? settings.agyModel || undefined
+              : contact.provider === "claude"
+                ? settings.claudeModel || undefined
+                : settings.workbuddyModel || undefined;
 
         const result = await adapter.sendTurn({
           threadId:
@@ -1074,7 +1082,15 @@ export class RelayEngine {
     const settings = this.getSettings();
     await this.vault.ensureFolder(settings.threadsFolder);
     const defaultName = contact.isBuiltin
-      ? `${contact.provider === "codex" ? "Codex" : "Antigravity"} Quick Replies`
+      ? `${
+          contact.provider === "codex"
+            ? "Codex"
+            : contact.provider === "agy"
+              ? "Antigravity"
+              : contact.provider === "claude"
+                ? "Claude Code"
+                : "WorkBuddy"
+        } Quick Replies`
       : contact.handle;
     const targetPath = `${settings.threadsFolder}/${defaultName}.md`;
 

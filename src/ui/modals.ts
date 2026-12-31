@@ -63,6 +63,8 @@ export class NewNamedAgentModal extends Modal {
         d
           .addOption("codex", "Codex")
           .addOption("agy", "Antigravity (agy)")
+          .addOption("claude", "Claude Code (claude)")
+          .addOption("workbuddy", "WorkBuddy / CodeBuddy")
           .setValue(this.provider)
           .onChange((v) => {
             this.provider = v as ProviderId;
@@ -141,7 +143,7 @@ export class ExternalThreadPickerModal extends FuzzySuggestModal<ExternalThreadS
     private onChoose: (item: ExternalThreadSummary) => void
   ) {
     super(app);
-    this.setPlaceholder("搜索本机 Codex / Antigravity 会话并绑定为命名 Agent...");
+    this.setPlaceholder("搜索本机 Codex / Antigravity / Claude Code / WorkBuddy 会话并绑定为命名 Agent...");
   }
 
   getItems(): ExternalThreadSummary[] {
@@ -160,7 +162,16 @@ export class ExternalThreadPickerModal extends FuzzySuggestModal<ExternalThreadS
     el.addClass("ap-picker-item");
     const top = el.createDiv({ cls: "ap-suggest-top" });
     top.createSpan({
-      text: item.provider === "codex" ? "Codex" : item.appSource === "desktop-app" ? "AGY App" : "AGY CLI",
+      text:
+        item.provider === "codex"
+          ? "Codex"
+          : item.provider === "claude"
+            ? "Claude"
+            : item.provider === "workbuddy"
+              ? "WorkBuddy"
+              : item.appSource === "desktop-app"
+                ? "AGY App"
+                : "AGY CLI",
       cls: `ap-badge ap-badge-${item.provider}`,
     });
     top.createSpan({ text: item.title, cls: "ap-picker-title" });
@@ -300,7 +311,14 @@ export class ContactPickerModal extends FuzzySuggestModal<AgentContact> {
     const top = el.createDiv({ cls: "ap-suggest-top" });
     top.createSpan({ text: `@${c.handle}`, cls: "ap-suggest-handle" });
     top.createSpan({
-      text: c.provider === "codex" ? "Codex" : "AGY",
+      text:
+        c.provider === "codex"
+          ? "Codex"
+          : c.provider === "agy"
+            ? "AGY"
+            : c.provider === "claude"
+              ? "Claude"
+              : "WorkBuddy",
       cls: `ap-badge ap-badge-${c.provider}`,
     });
     if (c.description) {
@@ -432,7 +450,7 @@ export class QuickCreateOrBindModal extends Modal {
     });
 
     new Setting(contentEl)
-      .setName("绑定单条外部 Codex / Antigravity 会话")
+      .setName("绑定单条外部会话（Codex / AGY / Claude / WorkBuddy）")
       .setDesc("搜索并挑一条本机已有对话，起个 @名字 即可在全库随时 @ 它")
       .addButton((b) =>
         b
@@ -553,6 +571,8 @@ export class BatchImportThreadsModal extends Modal {
     provSelect.createEl("option", { value: "all", text: "全部平台" });
     provSelect.createEl("option", { value: "codex", text: "仅 Codex" });
     provSelect.createEl("option", { value: "agy", text: "仅 Antigravity" });
+    provSelect.createEl("option", { value: "claude", text: "仅 Claude Code" });
+    provSelect.createEl("option", { value: "workbuddy", text: "仅 WorkBuddy" });
     provSelect.addEventListener("change", () => {
       this.providerFilter = provSelect.value as "all" | ProviderId;
       this.renderList();
@@ -683,9 +703,13 @@ export class BatchImportThreadsModal extends Modal {
         text:
           item.provider === "codex"
             ? "Codex"
-            : item.appSource === "desktop-app"
-              ? "AGY App"
-              : "AGY CLI",
+            : item.provider === "claude"
+              ? "Claude"
+              : item.provider === "workbuddy"
+                ? "WorkBuddy"
+                : item.appSource === "desktop-app"
+                  ? "AGY App"
+                  : "AGY CLI",
         cls: `ap-badge ap-badge-${item.provider}`,
       });
       top.createSpan({ text: item.title, cls: "ap-batch-title" });

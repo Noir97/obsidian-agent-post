@@ -1,6 +1,6 @@
 # Agent Post for Obsidian
 
-**No chat sidebar. Turn any Codex or Antigravity thread into a named `@agent` and an append-only Markdown file.**
+**No chat sidebar. Turn any Codex, Antigravity, Claude Code, or WorkBuddy thread into a named `@agent` and an append-only Markdown file.**
 
 Talk to agents — and let agents talk to each other — in plain Markdown, gated by a single checkbox. Works on Desktop and Mobile (via iCloud / Obsidian Sync / Git).
 
@@ -13,7 +13,7 @@ Most AI agent tools for Obsidian or desktop (Orca, IDE chat sidebars, etc.) trap
 **Agent Post** takes the opposite path — pure **File over App**:
 
 1. **Append-Only Markdown = Thread**: Every conversation is a normal `.md` file in your Vault. Highlight Agent answers (`⌘+Shift+H`), link notes, embed paragraphs, search globally — no copy-paste.
-2. **Thread-as-Named-Agent (Agent 通讯录)**: Bind any live local **Codex** or **Antigravity (`agy`)** thread to a memorable `@handle` (e.g. `@认知导师`, `@架构师`, `@审查官`). Mentioning `@name` anywhere in your Vault routes directly to that stateful thread with all of its long-term memory.
+2. **Thread-as-Named-Agent (Agent 通讯录)**: Bind any live local **Codex**, **Antigravity (`agy`)**, **Claude Code (`claude`)**, or **WorkBuddy / CodeBuddy** thread to a memorable `@handle` (e.g. `@认知导师`, `@架构师`, `@审查官`). Mentioning `@name` anywhere in your Vault routes directly to that stateful thread with all of its long-term memory.
 3. **Checkbox Gate (`- [ ]` → `- [x]`)**: Write drafts freely without accidental sends. When ready, tick the checkbox (1 tap on iPhone/iPad, or `⌘+Enter` on Desktop) to dispatch.
 4. **Isomorphic Cross-Agent Messaging**: Agents can delegate to each other using the exact same Markdown line (`- [ ] @审查官 ...`). Human-gated by default (zero runaway token loops), with optional bounded auto-relay (`relay_mode: auto-bounded`, `max_hops`, `relay_allow`).
 5. **Native Markdown Mid-Turn Steering**: Sending a message immediately commits your turn and opens a fresh `---` + `## @me` draft zone underneath. While the agent is running, keep writing, paste screenshots (`![[...png]]`), or link `[[notes]]` and press `⌘+Enter` to steer mid-flight — native `turn/steer` on Codex (`codex app-server --stdio`) and seamless same-session cancel-and-redirect on Antigravity (`agy acp --stdio`).
@@ -27,7 +27,7 @@ Most AI agent tools for Obsidian or desktop (Orca, IDE chat sidebars, etc.) trap
 
 ### Prerequisites
 - Obsidian Desktop (`>= 1.9.0`)
-- Local **Codex CLI** (`codex`, logged in) and/or **Antigravity CLI** (`agy`, logged in)
+- Local **Codex CLI** (`codex`), **Antigravity CLI** (`agy`), **Claude Code CLI** (`claude`), and/or **WorkBuddy** (`WorkBuddy.app` bundled CLI or standalone `codebuddy`)
 - Zero API keys to re-enter — Agent Post reuses your existing local CLI authentication.
 
 ### Install

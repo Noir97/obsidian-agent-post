@@ -29,6 +29,26 @@ const BUILTIN_CONTACTS: AgentContact[] = [
     status: "idle",
     isBuiltin: true,
   },
+  {
+    handle: "claude",
+    aliases: ["cc"],
+    provider: "claude",
+    threadId: "",
+    filePath: "",
+    description: "通用 Claude Code（新建会话或默认路由）",
+    status: "idle",
+    isBuiltin: true,
+  },
+  {
+    handle: "workbuddy",
+    aliases: ["wb", "codebuddy"],
+    provider: "workbuddy",
+    threadId: "",
+    filePath: "",
+    description: "通用 WorkBuddy / CodeBuddy（新建会话或默认路由）",
+    status: "idle",
+    isBuiltin: true,
+  },
 ];
 
 /**
@@ -214,7 +234,14 @@ export class ContactsRegistry {
     if (!hasFrontmatter || data.type !== "agent-thread") return null;
 
     const provider = data.provider;
-    if (provider !== "codex" && provider !== "agy") return null;
+    if (
+      provider !== "codex" &&
+      provider !== "agy" &&
+      provider !== "claude" &&
+      provider !== "workbuddy"
+    ) {
+      return null;
+    }
 
     const rawHandle =
       typeof data.handle === "string" && data.handle.trim()

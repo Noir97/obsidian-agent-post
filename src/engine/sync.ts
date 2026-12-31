@@ -37,7 +37,7 @@ export class ExternalSyncEngine {
   constructor(
     private vault: VaultBridge,
     private contacts: ContactsRegistry,
-    private adapters: Record<ProviderId, AgentAdapter>,
+    private adapters: Partial<Record<ProviderId, AgentAdapter>>,
     private relay: RelayEngine,
     private getSettings: () => AgentPostSettings,
     private getDeviceConfig?: () => LocalDeviceConfig
@@ -184,6 +184,7 @@ export class ExternalSyncEngine {
 
       for (const [provider, list] of byProvider.entries()) {
         const adapter = this.adapters[provider];
+        if (!adapter) continue;
         let externalIndex: ExternalThreadSummary[] = [];
         try {
           externalIndex = await adapter.listExternalThreads(200);

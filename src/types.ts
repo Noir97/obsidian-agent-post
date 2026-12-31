@@ -1,4 +1,4 @@
-export type ProviderId = "codex" | "agy";
+export type ProviderId = "codex" | "agy" | "claude" | "workbuddy";
 
 export type ThreadStatus =
   | "draft"
@@ -32,6 +32,8 @@ export interface LocalDeviceConfig {
   role: DeviceRole;
   codexPath: string;
   agyPath: string;
+  claudePath: string;
+  workbuddyPath: string;
 }
 
 export interface AgentDocFrontmatter {
@@ -243,8 +245,12 @@ export interface AgentPostSettings {
   basePath: string;
   codexPath: string;
   agyPath: string;
+  claudePath: string;
+  workbuddyPath: string;
   codexModel: string;
   agyModel: string;
+  claudeModel: string;
+  workbuddyModel: string;
   defaultProvider: ProviderId;
   defaultThreadPermission: ToolPermissionMode;
   inlineMentionPermission: ToolPermissionMode;
@@ -270,8 +276,12 @@ export const DEFAULT_SETTINGS: AgentPostSettings = {
   basePath: "Agent Post/Agent Hub.base",
   codexPath: "",
   agyPath: "",
+  claudePath: "",
+  workbuddyPath: "",
   codexModel: "",
   agyModel: "",
+  claudeModel: "",
+  workbuddyModel: "",
   defaultProvider: "codex",
   defaultThreadPermission: "full",
   inlineMentionPermission: "full",

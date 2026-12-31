@@ -48,7 +48,12 @@ export function generateShortHostId(): string {
 }
 
 export function createDefaultLocalDeviceConfig(
-  legacyOverrides?: { codexPath?: string; agyPath?: string }
+  legacyOverrides?: {
+    codexPath?: string;
+    agyPath?: string;
+    claudePath?: string;
+    workbuddyPath?: string;
+  }
 ): LocalDeviceConfig {
   return {
     hostId: generateShortHostId(),
@@ -56,6 +61,8 @@ export function createDefaultLocalDeviceConfig(
     role: "runner",
     codexPath: legacyOverrides?.codexPath ?? "",
     agyPath: legacyOverrides?.agyPath ?? "",
+    claudePath: legacyOverrides?.claudePath ?? "",
+    workbuddyPath: legacyOverrides?.workbuddyPath ?? "",
   };
 }
 
@@ -66,6 +73,8 @@ export function createDefaultLocalDeviceConfig(
 export function loadLocalDeviceConfig(legacyOverrides?: {
   codexPath?: string;
   agyPath?: string;
+  claudePath?: string;
+  workbuddyPath?: string;
 }): LocalDeviceConfig {
   const fallback = createDefaultLocalDeviceConfig(legacyOverrides);
   if (typeof window === "undefined" || !window.localStorage) {
@@ -96,6 +105,14 @@ export function loadLocalDeviceConfig(legacyOverrides?: {
         typeof parsed.agyPath === "string"
           ? parsed.agyPath
           : legacyOverrides?.agyPath ?? "",
+      claudePath:
+        typeof parsed.claudePath === "string"
+          ? parsed.claudePath
+          : legacyOverrides?.claudePath ?? "",
+      workbuddyPath:
+        typeof parsed.workbuddyPath === "string"
+          ? parsed.workbuddyPath
+          : legacyOverrides?.workbuddyPath ?? "",
     };
     saveLocalDeviceConfig(merged);
     return merged;
