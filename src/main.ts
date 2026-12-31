@@ -432,6 +432,7 @@ export default class AgentPostPlugin extends Plugin {
   async ensureWorkspaceFiles(forceResetBase: boolean): Promise<void> {
     await this.vaultBridge.ensureFolder(this.settings.threadsFolder);
     await this.vaultBridge.ensureFolder(this.settings.roomsFolder);
+    await this.vaultBridge.ensureFolder(this.settings.artifactsFolder);
 
     if (forceResetBase || !(await this.vaultBridge.exists(this.settings.basePath))) {
       const baseContent = renderAgentHubBase();

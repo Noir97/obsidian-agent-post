@@ -508,6 +508,9 @@ export class RelayEngine {
               ? sourceMeta.max_hops
               : settings.defaultAutoRelayMaxHops,
           forkSeedContext,
+          artifactsDir: settings.artifactsFolder
+            ? `${settings.artifactsFolder.replace(/\/+$/, "")}/${contact.handle}`
+            : undefined,
         });
 
         const permissionMode =

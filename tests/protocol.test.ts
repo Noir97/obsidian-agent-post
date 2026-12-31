@@ -21,6 +21,7 @@ import {
   syncStaleDraftGateHandle,
 } from "../src/protocol/formatter";
 import { renderAgentHubBase } from "../src/protocol/bases";
+import { buildAgentEnvelope } from "../src/protocol/envelope";
 
 describe("Frontmatter parser & updater", () => {
   it("preserves user custom properties while updating status & thread_id", () => {
@@ -366,5 +367,21 @@ status: idle
     expect(base).toContain("通讯录 (Contacts)");
     expect(base).toContain("未读与待处理 (Active)");
     expect(base).not.toContain('""');
+  });
+
+  it("includes Vault artifact delivery guidance in the agent envelope", () => {
+    const env = buildAgentEnvelope({
+      userPrompt: "生成一份对比报告和图表",
+      senderHandle: "@me",
+      targetHandle: "BarginHunter",
+      sourcePath: "Agent Post/Threads/BarginHunter.md",
+      hydratedNotes: [],
+      contactsRoster: [],
+      isInlineMention: false,
+      artifactsDir: "Agent Post/Artifacts/BarginHunter",
+    });
+    expect(env).toContain("Agent Post/Artifacts/BarginHunter/");
+    expect(env).toContain("[[Agent Post/Artifacts/BarginHunter/filename]]");
+    expect(env).toContain("![[Agent Post/Artifacts/BarginHunter/filename]]");
   });
 });

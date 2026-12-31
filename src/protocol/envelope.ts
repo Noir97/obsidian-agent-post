@@ -13,6 +13,7 @@ export interface EnvelopeInput {
   hop?: number;
   maxHops?: number;
   forkSeedContext?: string;
+  artifactsDir?: string;
 }
 
 /**
@@ -82,11 +83,15 @@ export function buildAgentEnvelope(input: EnvelopeInput): string {
     );
   }
 
-  const rules = input.isInlineMention
+  const baseRule = input.isInlineMention
     ? `Reply directly in concise, clean Markdown matching the sender's language. Only call tools or inspect files when actually needed to answer the request.`
     : `Reply directly in clean Markdown matching the sender's language (your reply will be appended to the Obsidian note). Only call tools or inspect files when actually needed to answer the user's message.`;
 
-  sections.push(`[Instructions]\n${rules}`);
+  const artifactRule = input.artifactsDir
+    ? `\nWhen delivering user-facing files/artifacts (reports .md, charts .png, PDFs, HTML pages, CSV/Excel tables, etc.), save them inside the current Vault under \`${input.artifactsDir}/\` (keep source-code edits in their own code repo) and link them in your reply using Obsidian wikilinks \`[[${input.artifactsDir}/filename]]\` (or \`![[${input.artifactsDir}/filename]]\` for images/PDFs) so they open directly in Obsidian.`
+    : "";
+
+  sections.push(`[Instructions]\n${baseRule}${artifactRule}`);
   sections.push(`[Message from ${input.senderHandle}]\n${input.userPrompt.trim()}`);
 
   return sections.join("\n\n");

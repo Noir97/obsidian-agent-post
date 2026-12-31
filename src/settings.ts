@@ -95,6 +95,20 @@ export class AgentPostSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
+      .setName("Artifacts 产物归档目录")
+      .setDesc("引导 Agent 将报告/图表/PDF/表格等交付物保存到 <目录>/<Handle>/，方便在 Obsidian 直接打开")
+      .addText((t) =>
+        t
+          .setPlaceholder("Agent Post/Artifacts")
+          .setValue(this.plugin.settings.artifactsFolder)
+          .onChange(async (val) => {
+            this.plugin.settings.artifactsFolder =
+              val.trim() || "Agent Post/Artifacts";
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
       .setName("收件箱笔记路径 (Agent Inbox)")
       .setDesc("统一纯文本通知收件箱，勾选复选框可跨端标已读")
       .addText((t) =>

@@ -216,6 +216,7 @@ export interface AgentPostSettings {
   rootFolder: string;
   threadsFolder: string;
   roomsFolder: string;
+  artifactsFolder: string;
   inboxPath: string;
   basePath: string;
   codexPath: string;
@@ -239,6 +240,7 @@ export const DEFAULT_SETTINGS: AgentPostSettings = {
   rootFolder: "Agent Post",
   threadsFolder: "Agent Post/Threads",
   roomsFolder: "Agent Post/Rooms",
+  artifactsFolder: "Agent Post/Artifacts",
   inboxPath: "Agent Post/Agent Inbox.md",
   basePath: "Agent Post/Agent Hub.base",
   codexPath: "",
