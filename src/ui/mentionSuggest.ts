@@ -25,11 +25,22 @@ export class AgentMentionSuggest extends EditorSuggest<AgentContact> {
     _file: TFile | null
   ): EditorSuggestTriggerInfo | null {
     const linePrefix = editor.getLine(cursor.line).slice(0, cursor.ch);
-    // Match `@` at start of line or preceded by whitespace / punctuation (avoid email addresses)
-    const match = /(?:^|[\s(\[「（%])@([\p{L}\p{N}_-]*)$/u.exec(linePrefix);
+    // Match `@` at start of line or preceded by whitespace / punctuation (avoid email addresses).
+    // Allows internal spaces (e.g. `@PA C` -> `@PA Coder`), closing automatically once no contact matches.
+    const match = /(?:^|[\s(\[「（%])@([\p{L}\p{N}_ -]{0,40})$/u.exec(linePrefix);
     if (!match) return null;
 
     const query = match[1] ?? "";
+    if (query.includes(" ")) {
+      const q = query.trim().toLowerCase();
+      const anyMatch = this.contacts.listAll(true).some(
+        (c) =>
+          c.handle.toLowerCase().includes(q) ||
+          c.aliases.some((a) => a.toLowerCase().includes(q))
+      );
+      if (!anyMatch) return null;
+    }
+
     const startCh = cursor.ch - query.length - 1;
     return {
       start: { line: cursor.line, ch: startCh },

@@ -45,10 +45,16 @@ import {
   renderInitialInbox,
   renderNewRoomDocument,
   renderNewThreadDocument,
+  syncRoomRenamedHandle,
   syncStaleDraftGateHandle,
+  updateRoomParticipants,
 } from "./protocol/formatter";
 import { splitFrontmatter, updateFrontmatter } from "./protocol/frontmatter";
-import { findDraftZone, UNCHECKED_DRAFT_GATE_RE } from "./protocol/markdown";
+import {
+  findDraftZone,
+  UNCHECKED_DRAFT_GATE_RE,
+  validateHandle,
+} from "./protocol/markdown";
 import { AgentMentionSuggest } from "./ui/mentionSuggest";
 import {
   createThreadActionBarExtension,
@@ -61,6 +67,7 @@ import {
   BindThreadNameModal,
   ContactPickerModal,
   ExternalThreadPickerModal,
+  ManageRoomParticipantsModal,
   NewNamedAgentModal,
   NewRoomModal,
   QuickCreateOrBindModal,
@@ -291,6 +298,8 @@ export default class AgentPostPlugin extends Plugin {
           if (stopped > 0) new Notice("已停止正在执行的 Agent 任务");
         },
         onSwitchTarget: (fp) => this.openSwitchTargetPicker(fp),
+        onManageRoomParticipants: (fp) =>
+          void this.openManageRoomParticipantsModal(fp),
       })
     );
 
@@ -366,7 +375,8 @@ export default class AgentPostPlugin extends Plugin {
             const isInternal = this.internalRenames.has(f.path);
             let content = await this.app.vault.read(f);
             const { data } = splitFrontmatter(content);
-            const newStem = f.basename.trim();
+            const stemCheck = validateHandle(f.basename);
+            const newStem = stemCheck.normalized;
             const inThreadsFolder = f.path.startsWith(
               `${this.settings.threadsFolder}/`
             );
@@ -374,11 +384,12 @@ export default class AgentPostPlugin extends Plugin {
               !isInternal &&
               inThreadsFolder &&
               data.type === "agent-thread" &&
-              newStem &&
+              stemCheck.ok &&
               typeof data.handle === "string" &&
               data.handle.trim() !== newStem
             ) {
-              const oldHandleLower = data.handle.trim().toLowerCase();
+              const oldHandle = data.handle.trim().replace(/^@+/, "");
+              const oldHandleLower = oldHandle.toLowerCase();
               const conflict = this.contacts.resolve(newStem);
               if (!conflict || conflict.isBuiltin || conflict.filePath === f.path) {
                 const knownWithoutOld = this.contacts.getKnownHandlesSet();
@@ -388,6 +399,15 @@ export default class AgentPostPlugin extends Plugin {
                   return syncStaleDraftGateHandle(updatedFm, knownWithoutOld);
                 });
                 content = await this.vaultBridge.read(f.path);
+                const updatedRooms = await this.syncRenamedHandleAcrossRooms(
+                  oldHandle,
+                  newStem
+                );
+                if (updatedRooms > 0) {
+                  new Notice(
+                    `已将 @${oldHandle} → @${newStem} 同步更新至 ${updatedRooms} 个讨论室`
+                  );
+                }
               }
             }
             this.contacts.upsertFromDocument(f.path, content);
@@ -399,13 +419,24 @@ export default class AgentPostPlugin extends Plugin {
         this.app.workspace.on("file-menu", (menu, file) => {
           if (!(file instanceof TFile) || file.extension !== "md") return;
           const contact = this.contacts.getByFilePath(file.path);
-          if (!contact) return;
-          menu.addItem((item) =>
-            item
-              .setTitle(`重命名 Agent (@${contact.handle})`)
-              .setIcon("pencil")
-              .onClick(() => this.openRenameAgentModal(file, contact.handle))
-          );
+          if (contact) {
+            menu.addItem((item) =>
+              item
+                .setTitle(`重命名 Agent (@${contact.handle})`)
+                .setIcon("pencil")
+                .onClick(() => this.openRenameAgentModal(file, contact.handle))
+            );
+            return;
+          }
+          const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
+          if (fm?.type === "agent-room") {
+            menu.addItem((item) =>
+              item
+                .setTitle("管理讨论室成员 (+拉人)")
+                .setIcon("users")
+                .onClick(() => void this.openManageRoomParticipantsModal(file.path))
+            );
+          }
         })
       );
       this.registerEvent(
@@ -885,6 +916,21 @@ export default class AgentPostPlugin extends Plugin {
     });
 
     this.addCommand({
+      id: "manage-room-participants",
+      name: "管理当前讨论室成员 / 拉人 (Manage Room Participants)",
+      checkCallback: (checking) => {
+        const file = this.app.workspace.getActiveFile();
+        if (!file) return false;
+        const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
+        if (fm?.type !== "agent-room") return false;
+        if (!checking) {
+          void this.openManageRoomParticipantsModal(file.path);
+        }
+        return true;
+      },
+    });
+
+    this.addCommand({
       id: "quote-selection-to-current-thread",
       name: "将选中内容引用到当前会话草稿 (Quote Selection to ## @me)",
       editorCheckCallback: (checking, editor, ctx) => {
@@ -1244,6 +1290,75 @@ export default class AgentPostPlugin extends Plugin {
     ).open();
   }
 
+  private async openManageRoomParticipantsModal(
+    filePath: string
+  ): Promise<void> {
+    if (!(await this.vaultBridge.exists(filePath))) return;
+    const content = await this.vaultBridge.read(filePath);
+    const { data } = splitFrontmatter(content);
+    if (data.type !== "agent-room") {
+      new Notice("当前文档不是讨论室 (type: agent-room)");
+      return;
+    }
+
+    const currentParticipants = Array.isArray(data.participants)
+      ? data.participants.map((p) => String(p).trim().replace(/^@+/, "")).filter(Boolean)
+      : [];
+    const currentRelayMode =
+      data.relay_mode === "auto-bounded" ? "auto-bounded" : "human-gated";
+    const roomTitle =
+      filePath.split("/").pop()?.replace(/\.md$/i, "") ?? filePath;
+
+    new ManageRoomParticipantsModal(
+      this.app,
+      roomTitle,
+      currentParticipants,
+      currentRelayMode,
+      this.contacts.listAll(true),
+      async ({ participants, relayMode }) => {
+        await this.vaultBridge.process(filePath, (doc) =>
+          updateRoomParticipants(doc, participants, relayMode)
+        );
+        this.refreshStatusBar();
+        new Notice(
+          `讨论室成员已更新（共 ${participants.length} 位：${participants
+            .map((p) => `@${p}`)
+            .join(" ")}）`
+        );
+      }
+    ).open();
+  }
+
+  private async syncRenamedHandleAcrossRooms(
+    oldHandle: string,
+    newHandle: string
+  ): Promise<number> {
+    if (!oldHandle || !newHandle || oldHandle.toLowerCase() === newHandle.toLowerCase()) {
+      return 0;
+    }
+    const files = await this.vaultBridge.listMarkdownFiles();
+    let updatedCount = 0;
+    for (const f of files) {
+      if (f.size > 2_000_000) continue;
+      try {
+        const content = await this.vaultBridge.read(f.path);
+        if (!content.startsWith("---") || !content.includes("agent-room")) {
+          continue;
+        }
+        const next = syncRoomRenamedHandle(content, oldHandle, newHandle);
+        if (next !== content) {
+          await this.vaultBridge.process(f.path, (doc) =>
+            syncRoomRenamedHandle(doc, oldHandle, newHandle)
+          );
+          updatedCount++;
+        }
+      } catch {
+        // Skip unreadable files safely
+      }
+    }
+    return updatedCount;
+  }
+
   private async createNamedAgentFile(res: {
     handle: string;
     provider: ProviderId;
@@ -1484,8 +1599,13 @@ export default class AgentPostPlugin extends Plugin {
         await this.vaultBridge.read(finalPath)
       );
     }
+    const updatedRooms = oldContact
+      ? await this.syncRenamedHandleAcrossRooms(oldContact.handle, newHandle)
+      : 0;
     this.refreshStatusBar();
-    new Notice(`已重命名为 @${newHandle}（文件名与引用链接已同步更新）`);
+    const roomSuffix =
+      updatedRooms > 0 ? `，并同步更新了 ${updatedRooms} 个讨论室` : "";
+    new Notice(`已重命名为 @${newHandle}（文件名与引用链接已同步更新${roomSuffix}）`);
     return finalPath;
   }
 
@@ -1516,6 +1636,7 @@ export default class AgentPostPlugin extends Plugin {
       filePath.startsWith(`${this.settings.threadsFolder}/`) &&
       !this.internalRenames.has(filePath)
     ) {
+      await this.syncRenamedHandleAcrossRooms(prevContact.handle, newHandle);
       const safeName = newHandle.replace(/[\\/:*?"<>|]/g, "-");
       const targetPath = `${this.settings.threadsFolder}/${safeName}.md`;
       const absFile = this.app.vault.getAbstractFileByPath(filePath);

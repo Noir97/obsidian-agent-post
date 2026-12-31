@@ -9,6 +9,7 @@ import {
   extractWikilinks,
   findDraftZone,
   scanTriggers,
+  validateHandle,
 } from "../src/protocol/markdown";
 import {
   appendExternalTurns,
@@ -21,7 +22,9 @@ import {
   prependInboxNotice,
   renderInitialInbox,
   renderNewThreadDocument,
+  syncRoomRenamedHandle,
   syncStaleDraftGateHandle,
+  updateRoomParticipants,
 } from "../src/protocol/formatter";
 import { renderAgentHubBase } from "../src/protocol/bases";
 import { buildAgentEnvelope } from "../src/protocol/envelope";
@@ -438,6 +441,137 @@ status: idle
     const updated = appendToDraftZone(doc, sameDocQuote, "@GoldMiner");
     expect(updated).toContain(
       "## @me\n\n> **引用 T012**：\n> 方案二：滑点控制在 5bps 以内。\n\n\n\n- [ ] 发送给 @GoldMiner"
+    );
+  });
+
+  it("supports @handles with internal spaces in draft gates, inline mentions, relays, and validates illegal chars", () => {
+    const knownWithSpaces = new Set(["pa eval", "pa coder", "codex"]);
+
+    const threadDoc = `---
+type: agent-thread
+handle: PA Eval
+provider: agy
+---
+
+---
+
+## @me
+
+看看今天的漏斗数据
+
+- [x] 发送给 @PA Eval
+`;
+    const draft = findDraftZone(threadDoc);
+    expect(draft).not.toBeNull();
+    expect(draft!.targets).toEqual(["PA Eval"]);
+    expect(draft!.checked).toBe(true);
+
+    const threadTriggers = scanTriggers(threadDoc, {
+      filePath: "Agent Post/Threads/PA Eval.md",
+      autoTriggerHiddenComments: true,
+      knownHandles: knownWithSpaces,
+    });
+    expect(threadTriggers).toHaveLength(1);
+    expect(threadTriggers[0].targets).toEqual(["PA Eval"]);
+
+    const roomDoc = `---
+type: agent-room
+participants: [PA Eval, PA Coder]
+relay_allow: [PA Eval, PA Coder]
+---
+
+# PA Dev Room
+
+- [x] @PA Eval @PA Coder 一起核对漏斗口径 -> [[结论#PA]]
+%% @PA Coder 顺手查下 MR %%
+
+---
+
+## @me
+
+请各自补充意见
+
+- [x] 发送给 @PA Eval @PA Coder
+`;
+    const roomTriggers = scanTriggers(roomDoc, {
+      filePath: "Agent Post/Rooms/PA Dev Room.md",
+      autoTriggerHiddenComments: true,
+      knownHandles: knownWithSpaces,
+    });
+    expect(roomTriggers).toHaveLength(3);
+    expect(roomTriggers[0].kind).toBe("draft-gate");
+    expect(roomTriggers[0].targets).toEqual(["PA Eval", "PA Coder"]);
+    expect(roomTriggers[1].kind).toBe("inline-checkbox");
+    expect(roomTriggers[1].targets).toEqual(["PA Eval", "PA Coder"]);
+    expect(roomTriggers[1].destination).toBe("结论#PA");
+    expect(roomTriggers[2].kind).toBe("hidden-comment");
+    expect(roomTriggers[2].targets).toEqual(["PA Coder"]);
+
+    const relays = extractPendingRelayRequests(
+      "我分析完了：\n- [ ] @PA Coder 请把这条策略合入分支",
+      knownWithSpaces
+    );
+    expect(relays).toHaveLength(1);
+    expect(relays[0].targets).toEqual(["PA Coder"]);
+    expect(relays[0].prompt).toBe("请把这条策略合入分支");
+
+    expect(validateHandle("PA Eval").ok).toBe(true);
+    expect(validateHandle("PA   Eval").normalized).toBe("PA Eval");
+    expect(validateHandle("PA#Eval").ok).toBe(false);
+    expect(validateHandle("PA/Eval").ok).toBe(false);
+    expect(validateHandle("PA@Eval").ok).toBe(false);
+  });
+
+  it("cascades renamed handles into Room files and supports updating Room participants", () => {
+    const roomDoc = `---
+type: agent-room
+participants: [PAEval, PACoder]
+status: idle
+relay_mode: auto-bounded
+max_hops: 4
+relay_allow: [PAEval, PACoder]
+next_turn_seq: 1
+updated: "2026-12-31 16:15"
+tags: [agent-room]
+---
+
+# PA Dev Room
+
+---
+
+## @me
+
+
+- [ ] 发送给 @PAEval @PACoder
+`;
+
+    let updated = syncRoomRenamedHandle(roomDoc, "PAEval", "PA Eval");
+    updated = syncRoomRenamedHandle(updated, "PACoder", "PA Coder");
+    const parsed = splitFrontmatter(updated);
+    expect(parsed.data.participants).toEqual(["PA Eval", "PA Coder"]);
+    expect(parsed.data.relay_allow).toEqual(["PA Eval", "PA Coder"]);
+    expect(updated).toContain("- [ ] 发送给 @PA Eval @PA Coder");
+
+    const withNewMember = updateRoomParticipants(
+      updated,
+      ["PA Eval", "PA Coder", "AgentPostCoder"],
+      "human-gated",
+      "2026-12-31 16:30"
+    );
+    const parsed2 = splitFrontmatter(withNewMember);
+    expect(parsed2.data.participants).toEqual([
+      "PA Eval",
+      "PA Coder",
+      "AgentPostCoder",
+    ]);
+    expect(parsed2.data.relay_allow).toEqual([
+      "PA Eval",
+      "PA Coder",
+      "AgentPostCoder",
+    ]);
+    expect(parsed2.data.relay_mode).toBe("human-gated");
+    expect(withNewMember).toContain(
+      "- [ ] 发送给 @PA Eval @PA Coder @AgentPostCoder"
     );
   });
 });

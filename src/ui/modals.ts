@@ -10,9 +10,10 @@ import {
   ExternalThreadSummary,
   KnownHostRecord,
   ProviderId,
+  RelayMode,
   SyncMode,
 } from "../types";
-import { normalizeHandle } from "../protocol/markdown";
+import { normalizeHandle, validateHandle } from "../protocol/markdown";
 
 export interface NewAgentModalResult {
   handle: string;
@@ -107,8 +108,9 @@ export class NewNamedAgentModal extends Modal {
         .setButtonText("创建 Append-Only 会话")
         .setCta()
         .onClick(async () => {
-          if (!this.handle) {
-            new Notice("请填写一个有效的 @handle 名称");
+          const check = validateHandle(this.handle);
+          if (!check.ok) {
+            new Notice(check.error ?? "请填写一个有效的 @handle 名称");
             return;
           }
           const aliases = this.aliasesRaw
@@ -120,7 +122,7 @@ export class NewNamedAgentModal extends Modal {
           );
           this.close();
           await this.onSubmit({
-            handle: this.handle,
+            handle: check.normalized,
             provider: this.provider,
             description: this.description,
             aliases,
@@ -253,8 +255,9 @@ export class BindThreadNameModal extends Modal {
         .setButtonText("确认绑定并生成文档")
         .setCta()
         .onClick(async () => {
-          if (!this.handle) {
-            new Notice("请填写有效的 @handle");
+          const check = validateHandle(this.handle);
+          if (!check.ok) {
+            new Notice(check.error ?? "请填写有效的 @handle");
             return;
           }
           const aliases = this.aliasesRaw
@@ -263,7 +266,7 @@ export class BindThreadNameModal extends Modal {
             .filter(Boolean);
           this.close();
           await this.onConfirm({
-            handle: this.handle,
+            handle: check.normalized,
             description: this.description,
             aliases,
             syncMode: this.syncMode,
@@ -735,11 +738,14 @@ export class BatchImportThreadsModal extends Modal {
     for (const id of this.selectedIds) {
       const summary = byId.get(id);
       if (!summary) continue;
-      const handle = normalizeHandle(this.handleDrafts.get(id) ?? "");
-      if (!handle) {
-        new Notice(`会话「${summary.title.slice(0, 20)}」的 @handle 不能为空`);
+      const check = validateHandle(this.handleDrafts.get(id) ?? "");
+      if (!check.ok) {
+        new Notice(
+          `会话「${summary.title.slice(0, 20)}」名称不合法：${check.error}`
+        );
         return null;
       }
+      const handle = check.normalized;
       const key = handle.toLowerCase();
       if (used.has(key)) {
         new Notice(`存在重复的 @${handle}，请修改后再导入`);
@@ -806,17 +812,17 @@ export class RenameAgentModal extends Modal {
       });
 
     submitFn = async () => {
-      const cleaned = normalizeHandle(this.nextHandle);
-      if (!cleaned) {
-        new Notice("请输入有效的 @handle 名称");
+      const check = validateHandle(this.nextHandle);
+      if (!check.ok) {
+        new Notice(check.error ?? "请输入有效的 @handle 名称");
         return;
       }
-      if (cleaned === this.currentHandle) {
+      if (check.normalized === this.currentHandle) {
         this.close();
         return;
       }
       this.close();
-      await this.onConfirm(cleaned);
+      await this.onConfirm(check.normalized);
     };
 
     new Setting(contentEl).addButton((b) =>
@@ -825,5 +831,139 @@ export class RenameAgentModal extends Modal {
         .setCta()
         .onClick(() => void submitFn())
     );
+  }
+}
+
+export class ManageRoomParticipantsModal extends Modal {
+  private selected: Set<string>;
+  private autoBounded: boolean;
+
+  constructor(
+    app: App,
+    private roomTitle: string,
+    private currentParticipants: string[],
+    currentRelayMode: RelayMode,
+    private contacts: AgentContact[],
+    private onSave: (opts: {
+      participants: string[];
+      relayMode: RelayMode;
+    }) => Promise<void>
+  ) {
+    super(app);
+    this.selected = new Set(currentParticipants);
+    this.autoBounded = currentRelayMode === "auto-bounded";
+  }
+
+  onOpen(): void {
+    const { contentEl } = this;
+    contentEl.empty();
+    contentEl.createEl("h2", { text: `管理讨论室成员 · ${this.roomTitle}` });
+    contentEl.createEl("p", {
+      text: "勾选要拉入讨论室的 Agent（取消勾选即可移出），保存后会同步更新 participants、relay_allow 和底部发送目标。",
+      cls: "setting-item-description",
+    });
+
+    const knownLower = new Set(
+      this.contacts.map((c) => c.handle.toLowerCase())
+    );
+    const staleMembers = this.currentParticipants.filter(
+      (p) => !knownLower.has(p.toLowerCase())
+    );
+
+    if (staleMembers.length > 0) {
+      contentEl.createEl("h4", { text: "通讯录中已改名或不存在的旧成员" });
+      for (const stale of staleMembers) {
+        new Setting(contentEl)
+          .setName(`@${stale} (未找到对应 Agent)`)
+          .setDesc("可能是旧名称或已删除，建议取消勾选并改选新名称")
+          .addToggle((t) =>
+            t.setValue(this.selected.has(stale)).onChange((v) => {
+              if (v) this.selected.add(stale);
+              else this.selected.delete(stale);
+            })
+          );
+      }
+    }
+
+    const named = this.contacts.filter((c) => !c.isBuiltin);
+    const builtins = this.contacts.filter((c) => c.isBuiltin);
+
+    contentEl.createEl("h4", { text: "命名 Agent" });
+    if (named.length === 0) {
+      contentEl.createEl("p", {
+        text: "通讯录里暂无命名 Agent，可先在下方邀请通用 @codex / @agy。",
+        cls: "setting-item-description",
+      });
+    } else {
+      for (const c of named) {
+        const isSelected = this.hasSelected(c.handle);
+        new Setting(contentEl)
+          .setName(`@${c.handle} (${c.provider})`)
+          .setDesc(c.description || c.filePath)
+          .addToggle((t) =>
+            t.setValue(isSelected).onChange((v) => {
+              this.setSelected(c.handle, v);
+            })
+          );
+      }
+    }
+
+    if (builtins.length > 0) {
+      contentEl.createEl("h4", { text: "通用内置 Agent" });
+      for (const c of builtins) {
+        const isSelected = this.hasSelected(c.handle);
+        new Setting(contentEl)
+          .setName(`@${c.handle}`)
+          .setDesc(c.description)
+          .addToggle((t) =>
+            t.setValue(isSelected).onChange((v) => {
+              this.setSelected(c.handle, v);
+            })
+          );
+      }
+    }
+
+    new Setting(contentEl)
+      .setName("启用有界自动接力 (auto-bounded)")
+      .setDesc("开启后允许受邀成员在 max_hops 内自动互相接力，无需每轮手动点勾放行")
+      .addToggle((t) =>
+        t.setValue(this.autoBounded).onChange((v) => {
+          this.autoBounded = v;
+        })
+      );
+
+    new Setting(contentEl).addButton((b) =>
+      b
+        .setButtonText("保存成员设置")
+        .setCta()
+        .onClick(async () => {
+          const list = Array.from(this.selected);
+          if (list.length === 0) {
+            new Notice("请至少保留一位讨论室成员");
+            return;
+          }
+          this.close();
+          await this.onSave({
+            participants: list,
+            relayMode: this.autoBounded ? "auto-bounded" : "human-gated",
+          });
+        })
+    );
+  }
+
+  private hasSelected(handle: string): boolean {
+    const key = handle.toLowerCase();
+    for (const s of this.selected) {
+      if (s.toLowerCase() === key) return true;
+    }
+    return false;
+  }
+
+  private setSelected(handle: string, checked: boolean): void {
+    const key = handle.toLowerCase();
+    for (const s of Array.from(this.selected)) {
+      if (s.toLowerCase() === key) this.selected.delete(s);
+    }
+    if (checked) this.selected.add(handle);
   }
 }

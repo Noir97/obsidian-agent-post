@@ -4,46 +4,42 @@ import { splitFrontmatter } from "./frontmatter";
 
 // Unicode-friendly @handle token: Chinese/CJK, letters, digits, underscore, hyphen
 export const HANDLE_TOKEN = "[\\p{L}\\p{N}_-]+";
+// Handle allowing single internal spaces (e.g. "PA Coder", "PA Eval") for explicit draft gates & validation
+export const HANDLE_WITH_SPACES = "[\\p{L}\\p{N}_-]+(?:[ \\t]+[\\p{L}\\p{N}_-]+)*";
+
+const DRAFT_VERB = "(?:发送给|发给|转给|send\\s+to|send|ask|to)";
+const DRAFT_TARGETS_WITH_VERB = `(?:${DRAFT_VERB}\\s+((?:@${HANDLE_WITH_SPACES})(?:\\s+@${HANDLE_WITH_SPACES})*))`;
+const DRAFT_TARGETS_SHORT = `((?:@${HANDLE_TOKEN})(?:\\s+@${HANDLE_TOKEN})*)`;
 
 // Bottom draft send gate: "- [x] 发送给 @handle1 @handle2 (-> [[dest]])"
-// or English: "- [x] Send to @handle1 @handle2"
-// or short form: "- [x] @handle1" (only when inside bottom draft section with empty trailing text)
+// Supports handles with internal spaces after explicit verb (e.g. "- [x] 发送给 @PA Eval @PA Coder"),
+// plus short form "- [x] @handle1" for single-token handles.
 const CHECKED_DRAFT_GATE_RE = new RegExp(
-  `^\\s*[-*]\\s+\\[[xX]\\]\\s+(?:(?:发送给|发给|转给|send\\s+to|send|ask|to)\\s+)?((?:@${HANDLE_TOKEN})(?:\\s+@${HANDLE_TOKEN})*)(?:\\s*(?:->|→)\\s*\\[\\[([^\\[\\]|]+)\\]\\])?\\s*$`,
+  `^\\s*[-*]\\s+\\[[xX]\\]\\s+(?:${DRAFT_TARGETS_WITH_VERB}|${DRAFT_TARGETS_SHORT})(?:\\s*(?:->|→)\\s*\\[\\[([^\\[\\]|]+)\\]\\])?\\s*$`,
   "u"
 );
 
 // Unchecked bottom draft gate (used to detect draft zone / CM6 widget)
 export const UNCHECKED_DRAFT_GATE_RE = new RegExp(
-  `^\\s*[-*]\\s+\\[ \\]\\s+(?:(?:发送给|发给|转给|send\\s+to|send|ask|to)\\s+)?((?:@${HANDLE_TOKEN})(?:\\s+@${HANDLE_TOKEN})*)(?:\\s*(?:->|→)\\s*\\[\\[([^\\[\\]|]+)\\]\\])?\\s*$`,
+  `^\\s*[-*]\\s+\\[ \\]\\s+(?:${DRAFT_TARGETS_WITH_VERB}|${DRAFT_TARGETS_SHORT})(?:\\s*(?:->|→)\\s*\\[\\[([^\\[\\]|]+)\\]\\])?\\s*$`,
   "u"
 );
 
 // Inline checked mention anywhere in a note/thread/room:
 // "- [x] @handle question text (-> [[dest]])"
-// or "- [x] @handle1 @handle2 question text"
-const CHECKED_INLINE_MENTION_RE = new RegExp(
-  `^\\s*[-*]\\s+\\[[xX]\\]\\s+((?:@${HANDLE_TOKEN})(?:\\s+@${HANDLE_TOKEN})*)[ \\t：:　]+(.+?)\\s*$`,
-  "u"
-);
+const CHECKED_INLINE_PREFIX_RE = /^\s*[-*]\s+\[[xX]\]\s+(@.+)$/;
 
 // Unchecked relay line inside an Agent turn (for auto-bounded relay or waiting detection):
 // "- [ ] @handle question text"
-export const UNCHECKED_INLINE_MENTION_RE = new RegExp(
-  `^\\s*[-*]\\s+\\[ \\]\\s+((?:@${HANDLE_TOKEN})(?:\\s+@${HANDLE_TOKEN})*)[ \\t：:　]+(.+?)\\s*$`,
-  "u"
-);
+export const UNCHECKED_INLINE_MENTION_RE = /^\s*[-*]\s+\[ \]\s+(@.+)$/;
 
 // Hidden Obsidian comment mention: "%% @handle question %%"
-const HIDDEN_COMMENT_RE = new RegExp(
-  `%%\\s*((?:@${HANDLE_TOKEN})(?:\\s+@${HANDLE_TOKEN})*)[ \\t：:　]+([^%]+?)\\s*%%`,
-  "gu"
-);
+const HIDDEN_COMMENT_RE = /%%\s*(@[^%]+?)\s*%%/gu;
 
 // Optional return-reply shortcut checkbox generated after cross-agent embed:
 // "- [x] 回传给 @handle" / "- [x] Relay reply back to @handle"
 const CHECKED_RELAY_BACK_RE = new RegExp(
-  `^\\s*[-*]\\s+\\[[xX]\\]\\s+(?:将以上.*?回传给|回传给|relay\\s+back\\s+to)\\s+@(${HANDLE_TOKEN})\\s*$`,
+  `^\\s*[-*]\\s+\\[[xX]\\]\\s+(?:将以上.*?回传给|回传给|relay\\s+back\\s+to)\\s+@(${HANDLE_WITH_SPACES})\\s*$`,
   "iu"
 );
 
@@ -53,25 +49,128 @@ const DRAFT_HEADING_RE = /^##\s+(?:@me|User|我)\s*$/i;
 const PROCESSED_MARKER_RE = /%%\s*ap:(?:done|sent|running|error)=/;
 const TURN_META_RE = /%%\s*ap:turn=([^\s|]+)(?:\s*\|\s*(.+?))?\s*%%/;
 const HOP_META_RE = /\bhop=(\d+)/;
-const FROM_META_RE = new RegExp(`\\bfrom=@(${HANDLE_TOKEN})`, "u");
+const FROM_META_RE = /\bfrom=@([^|%]+?)(?=\s*\||\s*%%|$)/u;
+
+const VALID_HANDLE_RE = new RegExp(`^${HANDLE_WITH_SPACES}$`, "u");
+const SINGLE_TOKEN_AT_RE = new RegExp(`^@(${HANDLE_TOKEN})`, "u");
+const MENTION_BOUNDARY_RE = /^$|^[ \t：:　@,.，。!?！？)\]}」】]/;
 
 export function normalizeHandle(raw: string): string {
-  return raw.trim().replace(/^@+/, "");
+  return raw.trim().replace(/^@+/, "").replace(/[ \t]+/g, " ");
+}
+
+/**
+ * Validates an Agent @handle against characters that break Markdown/YAML/wikilinks/filenames.
+ * Allows Chinese/CJK, letters, digits, underscore, hyphen, and internal single spaces.
+ */
+export function validateHandle(raw: string): { ok: boolean; normalized: string; error?: string } {
+  const normalized = normalizeHandle(raw);
+  if (!normalized) {
+    return { ok: false, normalized: "", error: "请输入有效的 @handle 名称" };
+  }
+  if (normalized.length > 48) {
+    return { ok: false, normalized, error: "名称过长，请控制在 48 个字符以内" };
+  }
+  if (!VALID_HANDLE_RE.test(normalized)) {
+    return {
+      ok: false,
+      normalized,
+      error: "名称仅支持中英文、数字、下划线、连字符和普通空格（不可含 @ # [ ] | / : * ? 等特殊符号）",
+    };
+  }
+  return { ok: true, normalized };
 }
 
 export function extractHandles(rawHandles: string): string[] {
-  const matches = rawHandles.match(new RegExp(`@${HANDLE_TOKEN}`, "gu")) ?? [];
+  const re = new RegExp(`@(${HANDLE_WITH_SPACES})(?=\\s+@|\\s*$)`, "gu");
   const seen = new Set<string>();
   const out: string[] = [];
-  for (const m of matches) {
-    const h = normalizeHandle(m);
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(rawHandles)) !== null) {
+    const h = normalizeHandle(m[1]);
     const key = h.toLowerCase();
-    if (!seen.has(key)) {
+    if (h && !seen.has(key)) {
       seen.add(key);
       out.push(h);
     }
   }
   return out;
+}
+
+/**
+ * Parses one or more leading `@handle` mentions from a line or comment body,
+ * supporting handles that contain spaces when present in `knownHandles` (longest-first match).
+ */
+export function parseLeadingMentions(
+  raw: string,
+  knownHandles?: Set<string>
+): { targets: string[]; remainder: string } | null {
+  const sortedKnown = knownHandles
+    ? Array.from(knownHandles)
+        .filter(Boolean)
+        .sort((a, b) => b.length - a.length)
+    : [];
+
+  let pos = 0;
+  const targets: string[] = [];
+  const seen = new Set<string>();
+
+  while (pos < raw.length) {
+    if (raw[pos] !== "@") break;
+    const afterAt = raw.slice(pos + 1);
+    const afterAtLower = afterAt.toLowerCase();
+
+    let matchedHandle: string | null = null;
+    for (const kh of sortedKnown) {
+      if (afterAtLower.startsWith(kh)) {
+        const boundaryChar = afterAt.slice(kh.length, kh.length + 1);
+        if (MENTION_BOUNDARY_RE.test(boundaryChar)) {
+          matchedHandle = normalizeHandle(afterAt.slice(0, kh.length));
+          pos += 1 + kh.length;
+          break;
+        }
+      }
+    }
+
+    if (!matchedHandle) {
+      const m = SINGLE_TOKEN_AT_RE.exec(raw.slice(pos));
+      if (!m) break;
+      matchedHandle = normalizeHandle(m[1]);
+      pos += m[0].length;
+    }
+
+    const key = matchedHandle.toLowerCase();
+    if (matchedHandle && !seen.has(key)) {
+      seen.add(key);
+      targets.push(matchedHandle);
+    }
+
+    // Check if another `@handle` immediately follows whitespace
+    const wsMatch = /^[ \t]+(?=@)/.exec(raw.slice(pos));
+    if (wsMatch) {
+      pos += wsMatch[0].length;
+      continue;
+    }
+    break;
+  }
+
+  if (targets.length === 0) return null;
+  return { targets, remainder: raw.slice(pos) };
+}
+
+function parseMentionAndPrompt(
+  raw: string,
+  knownHandles?: Set<string>
+): { targets: string[]; prompt: string; destination?: string } | null {
+  const parsed = parseLeadingMentions(raw, knownHandles);
+  if (!parsed) return null;
+  const sepMatch = /^[ \t：:　]+(.+?)\s*$/.exec(parsed.remainder);
+  if (!sepMatch) return null;
+  const targets = filterKnownHandles(parsed.targets, knownHandles);
+  if (targets.length === 0) return null;
+  const { prompt, destination } = splitDestination(sepMatch[1]);
+  if (!prompt) return null;
+  return { targets, prompt, destination };
 }
 
 export function hashReceipt(...parts: unknown[]): string {
@@ -163,6 +262,7 @@ export function findDraftZone(markdown: string): DraftZoneInfo | null {
 
     const checkedMatch = CHECKED_DRAFT_GATE_RE.exec(line);
     if (checkedMatch) {
+      const rawTargets = checkedMatch[1] ?? checkedMatch[2] ?? "";
       const draftText = lines
         .slice(lastDraftHeading + 1, i)
         .join("\n")
@@ -172,14 +272,15 @@ export function findDraftZone(markdown: string): DraftZoneInfo | null {
         headingLine: lastDraftHeading,
         gateLine: i,
         checked: true,
-        targets: extractHandles(checkedMatch[1]),
-        destination: checkedMatch[2]?.trim(),
+        targets: extractHandles(rawTargets),
+        destination: checkedMatch[3]?.trim(),
         draftText,
       };
     }
 
     const uncheckedMatch = UNCHECKED_DRAFT_GATE_RE.exec(line);
     if (uncheckedMatch) {
+      const rawTargets = uncheckedMatch[1] ?? uncheckedMatch[2] ?? "";
       const draftText = lines
         .slice(lastDraftHeading + 1, i)
         .join("\n")
@@ -189,8 +290,8 @@ export function findDraftZone(markdown: string): DraftZoneInfo | null {
         headingLine: lastDraftHeading,
         gateLine: i,
         checked: false,
-        targets: extractHandles(uncheckedMatch[1]),
-        destination: uncheckedMatch[2]?.trim(),
+        targets: extractHandles(rawTargets),
+        destination: uncheckedMatch[3]?.trim(),
         draftText,
       };
     }
@@ -306,7 +407,7 @@ export function scanTriggers(
     if (turnMeta) {
       const metaBody = turnMeta[2] ?? "";
       const fromMatch = FROM_META_RE.exec(metaBody);
-      currentTurnSender = fromMatch ? `@${fromMatch[1]}` : "@me";
+      currentTurnSender = fromMatch ? `@${normalizeHandle(fromMatch[1])}` : "@me";
       const hopMatch = HOP_META_RE.exec(metaBody);
       currentTurnHop = hopMatch ? Number(hopMatch[1]) : 0;
       continue;
@@ -334,13 +435,9 @@ export function scanTriggers(
       HIDDEN_COMMENT_RE.lastIndex = 0;
       let cm: RegExpExecArray | null;
       while ((cm = HIDDEN_COMMENT_RE.exec(cleanInlineCode)) !== null) {
-        const targets = filterKnownHandles(
-          extractHandles(cm[1]),
-          options.knownHandles
-        );
-        if (targets.length === 0) continue;
-        const { prompt, destination } = splitDestination(cm[2]);
-        if (!prompt) continue;
+        const parsedComment = parseMentionAndPrompt(cm[1], options.knownHandles);
+        if (!parsedComment) continue;
+        const { targets, prompt, destination } = parsedComment;
 
         const beforeText = cleanInlineCode.slice(0, cm.index).trim();
         const ctx = (beforeText || contextLines.join("\n")).slice(-900);
@@ -410,34 +507,32 @@ export function scanTriggers(
     }
 
     // Check inline checked mention: "- [x] @handle question"
-    const inlineMatch = CHECKED_INLINE_MENTION_RE.exec(line);
+    const inlineMatch = CHECKED_INLINE_PREFIX_RE.exec(line);
     if (inlineMatch) {
-      const targets = filterKnownHandles(
-        extractHandles(inlineMatch[1]),
+      const parsedInline = parseMentionAndPrompt(
+        inlineMatch[1],
         options.knownHandles
       );
-      if (targets.length > 0) {
-        const { prompt, destination } = splitDestination(inlineMatch[2]);
-        if (prompt) {
-          const sig = `inline|${targets.join(",")}|${prompt}|${destination ?? ""}`;
-          const occ = occurrenceCounter.get(sig) ?? 0;
-          occurrenceCounter.set(sig, occ + 1);
-          const ctx = contextLines.join("\n").slice(-1200);
-          triggers.push({
-            kind: "inline-checkbox",
-            lineIndex: i,
-            rawLine: line,
-            targets,
-            prompt,
-            destination,
-            contextSnippet: ctx,
-            currentHeading,
-            senderHandle: currentTurnSender,
-            hop: currentTurnSender !== "@me" ? currentTurnHop + 1 : 0,
-            receiptKey: hashReceipt("inline", options.filePath, sig, occ),
-          });
-          continue;
-        }
+      if (parsedInline) {
+        const { targets, prompt, destination } = parsedInline;
+        const sig = `inline|${targets.join(",")}|${prompt}|${destination ?? ""}`;
+        const occ = occurrenceCounter.get(sig) ?? 0;
+        occurrenceCounter.set(sig, occ + 1);
+        const ctx = contextLines.join("\n").slice(-1200);
+        triggers.push({
+          kind: "inline-checkbox",
+          lineIndex: i,
+          rawLine: line,
+          targets,
+          prompt,
+          destination,
+          contextSnippet: ctx,
+          currentHeading,
+          senderHandle: currentTurnSender,
+          hop: currentTurnSender !== "@me" ? currentTurnHop + 1 : 0,
+          receiptKey: hashReceipt("inline", options.filePath, sig, occ),
+        });
+        continue;
       }
     }
 
@@ -489,11 +584,14 @@ export function extractPendingRelayRequests(
     }
     const m = UNCHECKED_INLINE_MENTION_RE.exec(line);
     if (!m) continue;
-    const targets = filterKnownHandles(extractHandles(m[1]), knownHandles);
-    if (targets.length === 0) continue;
-    const { prompt, destination } = splitDestination(m[2]);
-    if (!prompt) continue;
-    results.push({ targets, prompt, destination, rawLine: line });
+    const parsed = parseMentionAndPrompt(m[1], knownHandles);
+    if (!parsed) continue;
+    results.push({
+      targets: parsed.targets,
+      prompt: parsed.prompt,
+      destination: parsed.destination,
+      rawLine: line,
+    });
   }
   return results;
 }

@@ -747,6 +747,133 @@ export function syncStaleDraftGateHandle(
 }
 
 /**
+ * Replaces an Agent's renamed handle inside a Room document (`participants`,
+ * `relay_allow`, and the unchecked bottom `- [ ] 发送给 @...` draft gate).
+ */
+export function syncRoomRenamedHandle(
+  markdown: string,
+  oldHandle: string,
+  newHandle: string
+): string {
+  const { data } = splitFrontmatter(markdown);
+  if (data.type !== "agent-room") return markdown;
+  const oldNorm = oldHandle.trim().replace(/^@+/, "");
+  const newNorm = newHandle.trim().replace(/^@+/, "");
+  if (!oldNorm || !newNorm || oldNorm.toLowerCase() === newNorm.toLowerCase()) {
+    return markdown;
+  }
+
+  const replaceList = (
+    arr: unknown
+  ): { next: string[]; changed: boolean } => {
+    if (!Array.isArray(arr)) return { next: [], changed: false };
+    let changed = false;
+    const seen = new Set<string>();
+    const next: string[] = [];
+    for (const raw of arr) {
+      const item = String(raw).trim().replace(/^@+/, "");
+      if (!item) continue;
+      const mapped =
+        item.toLowerCase() === oldNorm.toLowerCase() ? newNorm : item;
+      if (mapped !== item) changed = true;
+      const key = mapped.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        next.push(mapped);
+      }
+    }
+    return { next, changed };
+  };
+
+  const pRes = replaceList(data.participants);
+  const rRes = replaceList(data.relay_allow);
+
+  let nextDoc = markdown;
+  const fmPatch: Partial<AgentDocFrontmatter> = {};
+  if (pRes.changed) fmPatch.participants = pRes.next;
+  if (rRes.changed) fmPatch.relay_allow = rRes.next;
+
+  const draft = findDraftZone(nextDoc);
+  let draftChanged = false;
+  if (draft && !draft.checked) {
+    const seen = new Set<string>();
+    const nextTargets: string[] = [];
+    for (const t of draft.targets) {
+      const mapped =
+        t.toLowerCase() === oldNorm.toLowerCase() ? newNorm : t;
+      if (mapped !== t) draftChanged = true;
+      const key = mapped.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        nextTargets.push(mapped);
+      }
+    }
+    if (draftChanged && nextTargets.length > 0) {
+      const lines = nextDoc.split(/\r?\n/);
+      const destSuffix = draft.destination ? ` -> [[${draft.destination}]]` : "";
+      lines[draft.gateLine] = `- [ ] 发送给 ${nextTargets
+        .map((h) => `@${h}`)
+        .join(" ")}${destSuffix}`;
+      nextDoc = lines.join("\n");
+    }
+  }
+
+  if (Object.keys(fmPatch).length > 0) {
+    nextDoc = updateFrontmatter(nextDoc, fmPatch);
+  }
+
+  return nextDoc;
+}
+
+/**
+ * Updates a Room document's `participants`, `relay_allow`, optional `relay_mode`,
+ * and syncs the bottom unchecked `- [ ] 发送给 @...` draft gate to match.
+ */
+export function updateRoomParticipants(
+  markdown: string,
+  participants: string[],
+  relayMode?: RelayMode,
+  timestamp?: string
+): string {
+  const { data } = splitFrontmatter(markdown);
+  if (data.type !== "agent-room") return markdown;
+
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const raw of participants) {
+    const h = raw.trim().replace(/^@+/, "");
+    if (!h) continue;
+    const key = h.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      cleaned.push(h);
+    }
+  }
+  if (cleaned.length === 0) return markdown;
+
+  const patch: Partial<AgentDocFrontmatter> = {
+    participants: cleaned,
+    relay_allow: cleaned,
+    updated: timestamp ?? formatTimestamp(),
+  };
+  if (relayMode) {
+    patch.relay_mode = relayMode;
+  }
+
+  let nextDoc = updateFrontmatter(markdown, patch);
+  const draft = findDraftZone(nextDoc);
+  if (draft && !draft.checked) {
+    const lines = nextDoc.split(/\r?\n/);
+    const destSuffix = draft.destination ? ` -> [[${draft.destination}]]` : "";
+    lines[draft.gateLine] = `- [ ] 发送给 ${cleaned
+      .map((h) => `@${h}`)
+      .join(" ")}${destSuffix}`;
+    nextDoc = lines.join("\n");
+  }
+  return nextDoc;
+}
+
+/**
  * Marks a triggered inline line as processed and inserts the section embed
  * (and optional cross-agent relay-back checkbox) directly underneath.
  */

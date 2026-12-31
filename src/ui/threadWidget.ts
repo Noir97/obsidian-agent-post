@@ -27,6 +27,7 @@ export interface ThreadWidgetCallbacks {
   onTriggerSend: (filePath: string) => void;
   onCancelRun: (filePath: string) => void;
   onSwitchTarget: (filePath: string) => void;
+  onManageRoomParticipants?: (filePath: string) => void;
 }
 
 class DraftActionBarWidget extends WidgetType {
@@ -37,6 +38,7 @@ class DraftActionBarWidget extends WidgetType {
 
   constructor(
     private filePath: string,
+    private isRoom: boolean,
     run: ActiveRunState | undefined,
     extRun: ExternalActiveRun | undefined,
     remoteOwnerLabel: string | null,
@@ -56,6 +58,7 @@ class DraftActionBarWidget extends WidgetType {
   eq(other: DraftActionBarWidget): boolean {
     return (
       this.filePath === other.filePath &&
+      this.isRoom === other.isRoom &&
       this.isRunning === other.isRunning &&
       this.isExternalRunning === other.isExternalRunning &&
       this.runReceiptKey === other.runReceiptKey &&
@@ -254,9 +257,21 @@ class DraftActionBarWidget extends WidgetType {
     };
     btnGroup.appendChild(sendBtn);
 
+    if (this.isRoom && this.callbacks.onManageRoomParticipants) {
+      const membersBtn = document.createElement("button");
+      membersBtn.className = "ap-inline-btn";
+      membersBtn.textContent = "管理成员 (+拉人)";
+      membersBtn.type = "button";
+      membersBtn.onmousedown = (e) => {
+        e.preventDefault();
+        this.callbacks.onManageRoomParticipants?.(this.filePath);
+      };
+      btnGroup.appendChild(membersBtn);
+    }
+
     const switchBtn = document.createElement("button");
     switchBtn.className = "ap-inline-btn";
-    switchBtn.textContent = "切换 @Agent";
+    switchBtn.textContent = this.isRoom ? "仅发某位" : "切换 @Agent";
     switchBtn.type = "button";
     switchBtn.onmousedown = (e) => {
       e.preventDefault();
@@ -297,10 +312,9 @@ function buildDecorationsFromState(
 
   const doc = state.doc;
   const headText = doc.sliceString(0, Math.min(600, doc.length));
-  if (
-    !headText.includes("type: agent-thread") &&
-    !headText.includes("type: agent-room")
-  ) {
+  const isThread = headText.includes("type: agent-thread");
+  const isRoom = headText.includes("type: agent-room");
+  if (!isThread && !isRoom) {
     return Decoration.none;
   }
 
@@ -332,6 +346,7 @@ function buildDecorationsFromState(
       Decoration.widget({
         widget: new DraftActionBarWidget(
           filePath,
+          isRoom,
           run,
           extRun,
           remoteOwnerLabel,
