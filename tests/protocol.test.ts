@@ -437,7 +437,7 @@ status: idle
 
     const updated = appendToDraftZone(doc, sameDocQuote, "@GoldMiner");
     expect(updated).toContain(
-      "## @me\n\n> **引用 T012**：\n> 方案二：滑点控制在 5bps 以内。\n\n\n- [ ] 发送给 @GoldMiner"
+      "## @me\n\n> **引用 T012**：\n> 方案二：滑点控制在 5bps 以内。\n\n\n\n- [ ] 发送给 @GoldMiner"
     );
   });
 });

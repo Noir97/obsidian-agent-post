@@ -689,13 +689,13 @@ export function appendToDraftZone(
   if (!draft) {
     return (
       markdown.trimEnd() +
-      `\n\n---\n\n## @me\n\n${snippet.trim()}\n\n\n- [ ] 发送给 ${defaultTarget}\n`
+      `\n\n---\n\n## @me\n\n${snippet.trim()}\n\n\n\n- [ ] 发送给 ${defaultTarget}\n`
     );
   }
 
   const head = lines.slice(0, draft.gateLine).join("\n").trimEnd();
   const tail = lines.slice(draft.gateLine).join("\n");
-  return `${head}\n\n${snippet.trim()}\n\n\n${tail}`;
+  return `${head}\n\n${snippet.trim()}\n\n\n\n${tail}`;
 }
 
 /**

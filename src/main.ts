@@ -1045,15 +1045,12 @@ export default class AgentPostPlugin extends Plugin {
     const editor = view.editor;
     const draft = findDraftZone(editor.getValue());
     if (!draft) return;
-    // Place cursor on the clean empty typing line right before `- [ ] 发送给 ...`
-    const targetLine = Math.max(draft.headingLine + 1, draft.gateLine - 1);
-    const prevBlank =
-      targetLine > draft.headingLine + 1 &&
-      editor.getLine(targetLine).trim() === "" &&
-      editor.getLine(targetLine - 1).trim() === ""
-        ? targetLine - 1
-        : targetLine;
-    editor.setCursor({ line: prevBlank, ch: editor.getLine(prevBlank).length });
+    // appendToDraftZone leaves 3 blank lines between the quote and `- [ ] 发送给 ...`:
+    //   gateLine - 3: blank line terminating the `>` blockquote vertical bar
+    //   gateLine - 2: clean typing line outside the blockquote (place cursor here!)
+    //   gateLine - 1: blank line before the checkbox gate
+    const targetLine = Math.max(draft.headingLine + 1, draft.gateLine - 2);
+    editor.setCursor({ line: targetLine, ch: editor.getLine(targetLine).length });
     editor.focus();
   }
 
