@@ -69,6 +69,17 @@ export class AgentPostSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
+      .setName("文件树自动置顶 Agent Post 文件夹")
+      .setDesc("将 Agent Post 根目录固定在左侧文件列表最上方（不修改文件排序，随时可关闭）")
+      .addToggle((t) =>
+        t.setValue(this.plugin.settings.pinRootFolderTop).onChange(async (val) => {
+          this.plugin.settings.pinRootFolderTop = val;
+          await this.plugin.saveSettings();
+          this.plugin.refreshStatusBar();
+        })
+      );
+
+    new Setting(containerEl)
       .setName("Threads 会话目录")
       .setDesc("每个命名 Agent 的 Append-Only 主档案所在目录")
       .addText((t) =>

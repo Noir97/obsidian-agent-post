@@ -234,6 +234,7 @@ export interface AgentPostSettings {
   externalSyncIntervalSec: number;
   paused: boolean;
   defaultAutoRelayMaxHops: number;
+  pinRootFolderTop: boolean;
 }
 
 export const DEFAULT_SETTINGS: AgentPostSettings = {
@@ -258,6 +259,7 @@ export const DEFAULT_SETTINGS: AgentPostSettings = {
   externalSyncIntervalSec: 120,
   paused: false,
   defaultAutoRelayMaxHops: 4,
+  pinRootFolderTop: true,
 };
 
 /**

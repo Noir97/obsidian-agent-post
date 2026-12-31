@@ -250,6 +250,7 @@ export class FileExplorerStatusDecorator {
       }
 
       // 2. Decorate parent folders (Threads / Rooms / Agent Post) with rollup badges
+      //    and optionally pin the Agent Post root folder to the top of the File Explorer.
       const folderTitles = root.querySelectorAll<HTMLElement>(
         ".nav-folder-title[data-path]"
       );
@@ -261,6 +262,22 @@ export class FileExplorerStatusDecorator {
           this.applyFolderBadge(folderEl, counts);
         } else if (folderEl.dataset.apRenderSig) {
           this.clearElementBadges(folderEl);
+        }
+
+        const folderItem = folderEl.parentElement;
+        const listParent = folderItem?.parentElement;
+        if (folderItem && listParent) {
+          const shouldPin =
+            settings.pinRootFolderTop && path === settings.rootFolder;
+          if (shouldPin) {
+            folderItem.classList.add("ap-pinned-root-folder");
+            listParent.classList.add("ap-pinned-root-parent");
+          } else if (folderItem.classList.contains("ap-pinned-root-folder")) {
+            folderItem.classList.remove("ap-pinned-root-folder");
+            if (!listParent.querySelector(":scope > .ap-pinned-root-folder")) {
+              listParent.classList.remove("ap-pinned-root-parent");
+            }
+          }
         }
       }
     }
@@ -284,6 +301,20 @@ export class FileExplorerStatusDecorator {
       );
       for (const el of Array.from(decorated)) {
         this.clearElementBadges(el);
+      }
+      for (const el of Array.from(
+        leaf.view.containerEl.querySelectorAll<HTMLElement>(
+          ".ap-pinned-root-folder"
+        )
+      )) {
+        el.classList.remove("ap-pinned-root-folder");
+      }
+      for (const el of Array.from(
+        leaf.view.containerEl.querySelectorAll<HTMLElement>(
+          ".ap-pinned-root-parent"
+        )
+      )) {
+        el.classList.remove("ap-pinned-root-parent");
       }
     }
   }

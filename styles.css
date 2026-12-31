@@ -540,3 +540,16 @@
   color: #f87171;
   background: rgba(239, 68, 68, 0.22);
 }
+
+/* Pin Agent Post root folder cleanly to the top of the File Explorer */
+.ap-pinned-root-parent {
+  display: flex !important;
+  flex-direction: column;
+}
+
+.ap-pinned-root-parent > .ap-pinned-root-folder {
+  order: -10;
+  margin-bottom: 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
