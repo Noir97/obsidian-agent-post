@@ -22,6 +22,7 @@ export interface ThreadWidgetCallbacks {
   getActiveFilePath: () => string | null;
   getActiveRun: (filePath: string) => ActiveRunState | undefined;
   getExternalRun?: (filePath: string) => ExternalActiveRun | undefined;
+  getRemoteOwnerLabel?: (filePath: string) => string | null;
   subscribeActiveRuns?: (listener: () => void) => () => void;
   onTriggerSend: (filePath: string) => void;
   onCancelRun: (filePath: string) => void;
@@ -32,17 +33,20 @@ class DraftActionBarWidget extends WidgetType {
   private readonly isRunning: boolean;
   private readonly isExternalRunning: boolean;
   private readonly runReceiptKey: string;
+  private readonly remoteOwnerLabel: string | null;
 
   constructor(
     private filePath: string,
     run: ActiveRunState | undefined,
     extRun: ExternalActiveRun | undefined,
+    remoteOwnerLabel: string | null,
     private callbacks: ThreadWidgetCallbacks
   ) {
     super();
     this.isRunning = Boolean(run);
     this.isExternalRunning = !run && Boolean(extRun);
     this.runReceiptKey = run?.receiptKey ?? (extRun ? `ext:${extRun.threadId}` : "");
+    this.remoteOwnerLabel = remoteOwnerLabel;
   }
 
   /**
@@ -54,7 +58,8 @@ class DraftActionBarWidget extends WidgetType {
       this.filePath === other.filePath &&
       this.isRunning === other.isRunning &&
       this.isExternalRunning === other.isExternalRunning &&
-      this.runReceiptKey === other.runReceiptKey
+      this.runReceiptKey === other.runReceiptKey &&
+      this.remoteOwnerLabel === other.remoteOwnerLabel
     );
   }
 
@@ -239,7 +244,9 @@ class DraftActionBarWidget extends WidgetType {
 
     const sendBtn = document.createElement("button");
     sendBtn.className = "ap-inline-btn ap-inline-btn-primary mod-cta";
-    sendBtn.textContent = "确认发送 ⌘↵";
+    sendBtn.textContent = this.remoteOwnerLabel
+      ? `投递给 ${this.remoteOwnerLabel} ⌘↵`
+      : "确认发送 ⌘↵";
     sendBtn.type = "button";
     sendBtn.onmousedown = (e) => {
       e.preventDefault();
@@ -261,7 +268,9 @@ class DraftActionBarWidget extends WidgetType {
 
     const hint = document.createElement("span");
     hint.className = "ap-inline-hint";
-    hint.textContent = "勾选复选框或按 ⌘↵ 派发 · 草稿期绝不误触发";
+    hint.textContent = this.remoteOwnerLabel
+      ? `🖥 归属主机：${this.remoteOwnerLabel} · 打勾后由归属机同步执行`
+      : "勾选复选框或按 ⌘↵ 派发 · 草稿期绝不误触发";
     wrap.appendChild(hint);
 
     return host;
@@ -297,6 +306,8 @@ function buildDecorationsFromState(
 
   const run = callbacks.getActiveRun(filePath);
   const extRun = run ? undefined : callbacks.getExternalRun?.(filePath);
+  const remoteOwnerLabel =
+    !run && !extRun ? callbacks.getRemoteOwnerLabel?.(filePath) ?? null : null;
   const builder = new RangeSetBuilder<Decoration>();
 
   let targetLineNum = -1;
@@ -319,7 +330,13 @@ function buildDecorationsFromState(
       line.to,
       line.to,
       Decoration.widget({
-        widget: new DraftActionBarWidget(filePath, run, extRun, callbacks),
+        widget: new DraftActionBarWidget(
+          filePath,
+          run,
+          extRun,
+          remoteOwnerLabel,
+          callbacks
+        ),
         block: true,
         side: 1,
       })

@@ -22,6 +22,8 @@ properties:
     displayName: "状态"
   description:
     displayName: "角色备注"
+  host:
+    displayName: "归属主机"
   thread_id:
     displayName: "Thread ID"
   updated:
@@ -37,6 +39,7 @@ views:
       - formula.mention
       - formula.platform_badge
       - formula.status_badge
+      - host
       - description
       - updated
       - file.name
@@ -65,6 +68,7 @@ views:
       - file.name
       - formula.mention
       - formula.status_badge
+      - host
       - thread_id
       - updated
 `;

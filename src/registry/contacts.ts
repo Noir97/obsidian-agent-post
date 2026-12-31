@@ -247,6 +247,14 @@ export class ContactsRegistry {
       aliases,
       provider: provider as ProviderId,
       threadId: typeof data.thread_id === "string" ? data.thread_id.trim() : "",
+      host:
+        typeof data.host === "string" && data.host.trim()
+          ? data.host.trim()
+          : undefined,
+      hostId:
+        typeof data.host_id === "string" && data.host_id.trim()
+          ? data.host_id.trim()
+          : undefined,
       filePath,
       description:
         typeof data.description === "string" ? data.description.trim() : "",

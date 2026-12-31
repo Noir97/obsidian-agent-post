@@ -1,6 +1,6 @@
 import { App, Notice, PluginSettingTab, Setting } from "obsidian";
 import type AgentPostPlugin from "./main";
-import { ProviderId } from "./types";
+import { DeviceRole, ProviderId } from "./types";
 
 export class AgentPostSettingTab extends PluginSettingTab {
   constructor(app: App, private plugin: AgentPostPlugin) {
@@ -54,6 +54,62 @@ export class AgentPostSettingTab extends PluginSettingTab {
             }
           })
       );
+
+    containerEl.createEl("h3", { text: "本机设备与多机协同（设备配置仅存本机，不随 iCloud 同步）" });
+
+    new Setting(containerEl)
+      .setName("本机设备角色")
+      .setDesc(
+        `当前设备 ID：${this.plugin.deviceConfig.hostId}。备用电脑选「仅客户端模式」可保留全部快捷键、右键引用与侧栏状态，但绝不抢单执行。`
+      )
+      .addDropdown((d) =>
+        d
+          .addOption("runner", "执行机 (Runner · 执行归属本机的会话)")
+          .addOption("client", "仅客户端 (Client-only · 交由其他执行机同步执行)")
+          .setValue(this.plugin.deviceConfig.role)
+          .onChange(async (val) => {
+            this.plugin.deviceConfig.role = val as DeviceRole;
+            await this.plugin.saveDeviceConfig();
+            this.plugin.refreshStatusBar();
+            this.display();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("本机显示名称 (host)")
+      .setDesc("写入新建/绑定会话的 frontmatter，便于多台 PC 区分会话归属")
+      .addText((t) =>
+        t
+          .setPlaceholder("My-MacBook-Pro")
+          .setValue(this.plugin.deviceConfig.hostName)
+          .onChange(async (val) => {
+            const clean = val.trim();
+            if (!clean) return;
+            this.plugin.deviceConfig.hostName = clean;
+            await this.plugin.saveDeviceConfig();
+          })
+      );
+
+    const knownHostList = Object.values(this.plugin.settings.knownHosts ?? {});
+    if (knownHostList.length > 0) {
+      new Setting(containerEl)
+        .setName("Vault 默认主执行机 (default_host)")
+        .setDesc(
+          "当手机端或外部笔记发起未指定 host 的新会话请求（如 @codex / @agy）时，仅由该主机接单，避免多机并发抢跑"
+        )
+        .addDropdown((d) => {
+          for (const h of knownHostList) {
+            d.addOption(h.hostId, `${h.hostName} (${h.platform} · ${h.hostId})`);
+          }
+          if (this.plugin.settings.defaultHostId) {
+            d.setValue(this.plugin.settings.defaultHostId);
+          }
+          d.onChange(async (val) => {
+            this.plugin.settings.defaultHostId = val;
+            await this.plugin.saveSettings();
+          });
+        });
+    }
 
     containerEl.createEl("h3", { text: "全局开关与目录结构" });
 
@@ -168,15 +224,15 @@ export class AgentPostSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName("Codex CLI 路径（留空自动探测）")
-      .setDesc("自动兼容 macOS NVM / Homebrew / ChatGPT.app 内置路径")
+      .setName("Codex CLI 路径（仅存本机，留空自动探测）")
+      .setDesc("自动兼容 macOS NVM / Homebrew / ChatGPT.app 内置路径，不会覆盖其他电脑的路径")
       .addText((t) =>
         t
           .setPlaceholder("自动探测")
-          .setValue(this.plugin.settings.codexPath)
+          .setValue(this.plugin.deviceConfig.codexPath)
           .onChange(async (val) => {
-            this.plugin.settings.codexPath = val.trim();
-            await this.plugin.saveSettings();
+            this.plugin.deviceConfig.codexPath = val.trim();
+            await this.plugin.saveDeviceConfig();
           })
       );
 
@@ -193,15 +249,15 @@ export class AgentPostSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName("Antigravity (agy) CLI 路径（留空自动探测）")
-      .setDesc("默认探测 ~/.local/bin/agy 与 PATH")
+      .setName("Antigravity (agy) CLI 路径（仅存本机，留空自动探测）")
+      .setDesc("默认探测 ~/.local/bin/agy 与 PATH，仅存本机不跨设备覆盖")
       .addText((t) =>
         t
           .setPlaceholder("自动探测")
-          .setValue(this.plugin.settings.agyPath)
+          .setValue(this.plugin.deviceConfig.agyPath)
           .onChange(async (val) => {
-            this.plugin.settings.agyPath = val.trim();
-            await this.plugin.saveSettings();
+            this.plugin.deviceConfig.agyPath = val.trim();
+            await this.plugin.saveDeviceConfig();
           })
       );
 

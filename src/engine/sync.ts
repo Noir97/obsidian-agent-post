@@ -3,6 +3,7 @@ import {
   AgentPostSettings,
   ExternalRunInfo,
   ExternalThreadSummary,
+  LocalDeviceConfig,
   ProviderId,
   VaultBridge,
 } from "../types";
@@ -14,6 +15,7 @@ import {
 } from "../protocol/formatter";
 import { hashReceipt } from "../protocol/markdown";
 import { ContactsRegistry } from "../registry/contacts";
+import { createDefaultLocalDeviceConfig } from "../registry/device";
 import { RelayEngine } from "./relay";
 
 /**
@@ -30,14 +32,34 @@ export class ExternalSyncEngine {
   private syncing = false;
   private pollingRuns = false;
   private externalRuns = new Map<string, ExternalActiveRun>();
+  private defaultDevice: LocalDeviceConfig = createDefaultLocalDeviceConfig();
 
   constructor(
     private vault: VaultBridge,
     private contacts: ContactsRegistry,
     private adapters: Record<ProviderId, AgentAdapter>,
     private relay: RelayEngine,
-    private getSettings: () => AgentPostSettings
+    private getSettings: () => AgentPostSettings,
+    private getDeviceConfig?: () => LocalDeviceConfig
   ) {}
+
+  private device(): LocalDeviceConfig {
+    return this.getDeviceConfig ? this.getDeviceConfig() : this.defaultDevice;
+  }
+
+  private isOwnedByThisHost(contact: { hostId?: string; host?: string }): boolean {
+    const dev = this.device();
+    if (dev.role === "client") return false;
+    if (contact.hostId && contact.hostId !== dev.hostId) return false;
+    if (
+      !contact.hostId &&
+      contact.host &&
+      contact.host.toLowerCase() !== dev.hostName.toLowerCase()
+    ) {
+      return false;
+    }
+    return true;
+  }
 
   getExternalRunForFile(filePath: string): ExternalActiveRun | undefined {
     return this.externalRuns.get(filePath);
@@ -60,7 +82,11 @@ export class ExternalSyncEngine {
       return { changed: false, newlyFinishedPaths: [] };
     }
     const settings = this.getSettings();
-    if (settings.paused) {
+    if (settings.paused || this.device().role === "client") {
+      if (this.externalRuns.size > 0) {
+        this.externalRuns.clear();
+        return { changed: true, newlyFinishedPaths: [] };
+      }
       return { changed: false, newlyFinishedPaths: [] };
     }
 
@@ -68,7 +94,12 @@ export class ExternalSyncEngine {
     try {
       const boundContacts = this.contacts
         .listAll(false)
-        .filter((c) => Boolean(c.threadId) && Boolean(c.filePath));
+        .filter(
+          (c) =>
+            Boolean(c.threadId) &&
+            Boolean(c.filePath) &&
+            this.isOwnedByThisHost(c)
+        );
 
       const nextRuns = new Map<string, ExternalActiveRun>();
       for (const contact of boundContacts) {
@@ -127,7 +158,7 @@ export class ExternalSyncEngine {
   async syncBoundThreads(): Promise<number> {
     if (this.syncing) return 0;
     const settings = this.getSettings();
-    if (settings.paused) return 0;
+    if (settings.paused || this.device().role === "client") return 0;
 
     this.syncing = true;
     let totalAppended = 0;
@@ -135,7 +166,12 @@ export class ExternalSyncEngine {
     try {
       const boundContacts = this.contacts
         .listAll(false)
-        .filter((c) => Boolean(c.threadId) && Boolean(c.filePath));
+        .filter(
+          (c) =>
+            Boolean(c.threadId) &&
+            Boolean(c.filePath) &&
+            this.isOwnedByThisHost(c)
+        );
       if (boundContacts.length === 0) return 0;
 
       // Group by provider so we only query each provider's index once per cycle

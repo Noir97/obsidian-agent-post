@@ -6,6 +6,7 @@ import {
   AgentPostSettings,
   HydratedNote,
   ImageAttachment,
+  LocalDeviceConfig,
   ParsedTrigger,
   ProgressEvent,
   ProviderId,
@@ -40,6 +41,10 @@ import {
 import { buildAgentEnvelope } from "../protocol/envelope";
 import { ContactsRegistry } from "../registry/contacts";
 import { ReceiptStore } from "../registry/receipts";
+import {
+  createDefaultLocalDeviceConfig,
+  evaluateHostOwnership,
+} from "../registry/device";
 
 export interface ActiveRunState {
   filePath: string;
@@ -75,14 +80,21 @@ export class RelayEngine {
   private activeRuns = new Map<string, ActiveRunState>();
   private fileLocks = new Map<string, Promise<void>>();
 
+  private defaultDevice: LocalDeviceConfig = createDefaultLocalDeviceConfig();
+
   constructor(
     private vault: VaultBridge,
     private contacts: ContactsRegistry,
     private receipts: ReceiptStore,
     private adapters: Record<ProviderId, AgentAdapter>,
     private getSettings: () => AgentPostSettings,
-    private hooks: RelayEventHooks = {}
+    private hooks: RelayEventHooks = {},
+    private getDeviceConfig?: () => LocalDeviceConfig
   ) {}
+
+  private device(): LocalDeviceConfig {
+    return this.getDeviceConfig ? this.getDeviceConfig() : this.defaultDevice;
+  }
 
   getActiveRuns(): ActiveRunState[] {
     return Array.from(this.activeRuns.values());
@@ -241,6 +253,7 @@ export class RelayEngine {
   async processFile(filePath: string): Promise<number> {
     const settings = this.getSettings();
     if (settings.paused) return 0;
+    if (this.device().role === "client") return 0;
     if (filePath === settings.inboxPath) return 0;
 
     const triggers = await this.withFileLock(filePath, async () => {
@@ -320,6 +333,7 @@ export class RelayEngine {
   async processAllPendingFiles(): Promise<number> {
     const settings = this.getSettings();
     if (settings.paused) return 0;
+    if (this.device().role === "client") return 0;
     await this.contacts.rebuildFromVault(this.vault);
     const files = await this.vault.listMarkdownFiles();
     let total = 0;
@@ -331,13 +345,74 @@ export class RelayEngine {
   }
 
   /**
-   * Dispatches a single confirmed trigger to one or more target @handles.
+   * Dispatches a single confirmed trigger to one or more target @handles owned by THIS host.
    */
   private async dispatchTrigger(
     sourcePath: string,
     trigger: ParsedTrigger
   ): Promise<boolean> {
     const settings = this.getSettings();
+    const device = this.device();
+    if (device.role === "client") return false;
+
+    // Multi-host ownership check BEFORE claiming receipt or touching document status:
+    // if none of the targets belong to this machine, skip silently so the owning host picks it up.
+    const ownedTargets: Array<{ rawTarget: string; backfillHost: boolean }> = [];
+    let skippedByHost = false;
+
+    for (const rawTarget of trigger.targets) {
+      if (this.contacts.isConflicted(rawTarget)) {
+        ownedTargets.push({ rawTarget, backfillHost: false });
+        continue;
+      }
+      const contact = this.contacts.resolve(rawTarget);
+      if (!contact) {
+        // Unknown handle: only report error from default host (or single-host setup)
+        if (!settings.defaultHostId || settings.defaultHostId === device.hostId) {
+          ownedTargets.push({ rawTarget, backfillHost: false });
+        } else {
+          skippedByHost = true;
+        }
+        continue;
+      }
+
+      const adapter = this.adapters[contact.provider];
+      let hasLocalThread: boolean | undefined;
+      if (
+        !contact.hostId &&
+        !contact.host &&
+        contact.threadId &&
+        adapter?.hasLocalThread
+      ) {
+        hasLocalThread = await adapter
+          .hasLocalThread(contact.threadId)
+          .catch(() => false);
+      }
+
+      const decision = evaluateHostOwnership({
+        device,
+        defaultHostId: settings.defaultHostId,
+        knownHosts: settings.knownHosts,
+        targetHostId: contact.hostId,
+        targetHostName: contact.host,
+        targetThreadId: contact.threadId || undefined,
+        hasLocalThread,
+      });
+
+      if (decision.action === "run") {
+        ownedTargets.push({
+          rawTarget,
+          backfillHost: Boolean(decision.backfillHost),
+        });
+      } else {
+        skippedByHost = true;
+      }
+    }
+
+    if (ownedTargets.length === 0 && skippedByHost) {
+      return false;
+    }
+
     const claimed = await this.receipts.claim(
       trigger.receiptKey,
       sourcePath,
@@ -440,9 +515,9 @@ export class RelayEngine {
     let anyWaitingApproval = false;
     let lastError: string | null = null;
 
-    // Execute each target handle (supports multi-target like `@架构师 @审查官`)
-    for (let tIdx = 0; tIdx < trigger.targets.length; tIdx++) {
-      const rawTarget = trigger.targets[tIdx];
+    // Execute each target handle owned by this host (supports multi-target like `@架构师 @审查官`)
+    for (let tIdx = 0; tIdx < ownedTargets.length; tIdx++) {
+      const { rawTarget, backfillHost } = ownedTargets[tIdx];
       if (this.contacts.isConflicted(rawTarget)) {
         lastError = `通讯录存在重名冲突 @${rawTarget}，请先修正重复的 handle 字段。`;
         continue;
@@ -456,7 +531,7 @@ export class RelayEngine {
 
       const adapter = this.adapters[contact.provider];
       const runKey =
-        trigger.targets.length === 1
+        ownedTargets.length === 1
           ? trigger.receiptKey
           : `${trigger.receiptKey}:${rawTarget}`;
       const abortController = new AbortController();
@@ -478,10 +553,13 @@ export class RelayEngine {
 
       try {
         // Prepare optional fork seed if this contact was imported from Antigravity Desktop App
+        // OR claimed onto a new host (`forked_from` set with empty `thread_id`).
         let forkSeedContext: string | undefined;
+        const needsMarkdownSeed =
+          (contact.provider === "agy" && contact.appSource === "desktop-app") ||
+          (!contact.threadId && Boolean(contact.forkedFrom));
         if (
-          contact.provider === "agy" &&
-          contact.appSource === "desktop-app" &&
+          needsMarkdownSeed &&
           contact.filePath &&
           (await this.vault.exists(contact.filePath))
         ) {
@@ -646,13 +724,15 @@ export class RelayEngine {
                   contact.appSource === "desktop-app"
                     ? contact.threadId
                     : result.forkedFrom,
+                host: backfillHost ? device.hostName : undefined,
+                hostId: backfillHost ? device.hostId : undefined,
                 newStatus: finalDocStatus,
                 nextDefaultTarget: `@${contact.handle}`,
               });
               savedHeading = committed.assistantHeading;
               return committed.updatedMarkdown;
             }
-            const replaceDraft = tIdx === trigger.targets.length - 1;
+            const replaceDraft = tIdx === ownedTargets.length - 1;
             const committed = appendTurnPair({
               markdown: latest,
               userPrompt: trigger.prompt,
@@ -672,6 +752,8 @@ export class RelayEngine {
                 contact.appSource === "desktop-app"
                   ? contact.threadId
                   : result.forkedFrom,
+              host: backfillHost ? device.hostName : undefined,
+              hostId: backfillHost ? device.hostId : undefined,
               newStatus: finalDocStatus,
               replaceDraftZone: replaceDraft,
               nextDefaultTarget: `@${contact.handle}`,
@@ -803,6 +885,8 @@ export class RelayEngine {
                 contact.appSource === "desktop-app"
                   ? contact.threadId
                   : result.forkedFrom,
+              host: backfillHost ? device.hostName : undefined,
+              hostId: backfillHost ? device.hostId : undefined,
               newStatus: "idle",
               replaceDraftZone: false,
             });
@@ -995,10 +1079,13 @@ export class RelayEngine {
     const targetPath = `${settings.threadsFolder}/${defaultName}.md`;
 
     if (!(await this.vault.exists(targetPath))) {
+      const device = this.device();
       const content = renderNewThreadDocument({
         handle: contact.isBuiltin ? `${contact.provider}-quick` : contact.handle,
         provider: contact.provider,
         threadId: resolvedThreadId,
+        host: device.hostName,
+        hostId: device.hostId,
         origin: "obsidian",
         description: contact.isBuiltin
           ? `自动收敛的 @${contact.handle} 快捷批注线程`

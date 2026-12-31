@@ -207,6 +207,12 @@ export class CodexAdapter implements AgentAdapter {
     return allTurns.slice(-limit);
   }
 
+  async hasLocalThread(threadId: string): Promise<boolean> {
+    if (!threadId) return false;
+    const p = await this.resolveRolloutPath(threadId);
+    return Boolean(p && fs.existsSync(p));
+  }
+
   async detectExternalRun(threadId: string): Promise<ExternalRunInfo | null> {
     if (!threadId) return null;
     const rolloutPath = await this.resolveRolloutPath(threadId);

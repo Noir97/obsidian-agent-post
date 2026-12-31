@@ -236,6 +236,26 @@ export class AgyAdapter implements AgentAdapter {
     return allTurns.slice(-limit);
   }
 
+  async hasLocalThread(threadId: string): Promise<boolean> {
+    if (!threadId) return false;
+    if (this.findTranscriptPath(threadId)) return true;
+    const safeId = threadId.replace(/'/g, "''");
+    for (const sub of ["antigravity-cli", "antigravity"]) {
+      const dbPath = path.join(
+        this.geminiDir(),
+        sub,
+        "conversation_summaries.db"
+      );
+      if (!fs.existsSync(dbPath)) continue;
+      const rows = await querySqliteJson<{ conversation_id?: string }>(
+        dbPath,
+        `SELECT conversation_id FROM conversation_summaries WHERE conversation_id = '${safeId}' LIMIT 1;`
+      );
+      if (rows.length > 0) return true;
+    }
+    return false;
+  }
+
   async detectExternalRun(threadId: string): Promise<ExternalRunInfo | null> {
     if (!threadId) return null;
     const cached = this.transcriptPathCache.get(threadId);

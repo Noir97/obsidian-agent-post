@@ -17,12 +17,31 @@ export type AgyAppSource = "cli" | "desktop-app";
 
 export type ToolPermissionMode = "read-only" | "workspace-read" | "full";
 
+export type DeviceRole = "runner" | "client";
+
+export interface KnownHostRecord {
+  hostId: string;
+  hostName: string;
+  platform: string;
+  lastSeenAt: number;
+}
+
+export interface LocalDeviceConfig {
+  hostId: string;
+  hostName: string;
+  role: DeviceRole;
+  codexPath: string;
+  agyPath: string;
+}
+
 export interface AgentDocFrontmatter {
   type?: "agent-thread" | "agent-room";
   handle?: string;
   aliases?: string[];
   provider?: ProviderId;
   thread_id?: string;
+  host?: string;
+  host_id?: string;
   origin?: "obsidian" | "external";
   app_source?: AgyAppSource;
   forked_from?: string;
@@ -44,6 +63,8 @@ export interface AgentContact {
   aliases: string[];
   provider: ProviderId;
   threadId: string;
+  host?: string;
+  hostId?: string;
   filePath: string;
   description: string;
   status: ThreadStatus;
@@ -199,6 +220,7 @@ export interface AgentAdapter {
     limit?: number
   ): Promise<ExternalTurn[]>;
   detectExternalRun?(threadId: string): Promise<ExternalRunInfo | null>;
+  hasLocalThread?(threadId: string): Promise<boolean>;
   sendTurn(request: SendTurnRequest): Promise<SendTurnResult>;
 }
 
@@ -235,6 +257,8 @@ export interface AgentPostSettings {
   paused: boolean;
   defaultAutoRelayMaxHops: number;
   pinRootFolderTop: boolean;
+  defaultHostId: string;
+  knownHosts: Record<string, KnownHostRecord>;
 }
 
 export const DEFAULT_SETTINGS: AgentPostSettings = {
@@ -260,6 +284,8 @@ export const DEFAULT_SETTINGS: AgentPostSettings = {
   paused: false,
   defaultAutoRelayMaxHops: 4,
   pinRootFolderTop: true,
+  defaultHostId: "",
+  knownHosts: {},
 };
 
 /**

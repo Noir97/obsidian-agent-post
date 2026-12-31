@@ -59,6 +59,8 @@ export interface NewThreadTemplateOptions {
   handle: string;
   provider: ProviderId;
   threadId?: string;
+  host?: string;
+  hostId?: string;
   origin?: "obsidian" | "external";
   appSource?: AgyAppSource;
   description?: string;
@@ -97,6 +99,8 @@ export function renderNewThreadDocument(opts: NewThreadTemplateOptions): string 
     aliases: opts.aliases ?? [],
     provider: opts.provider,
     thread_id: opts.threadId ?? "",
+    host: opts.host || undefined,
+    host_id: opts.hostId || undefined,
     origin: opts.origin ?? "obsidian",
     app_source: opts.provider === "agy" ? opts.appSource ?? "cli" : undefined,
     description: opts.description ?? "",
@@ -269,6 +273,8 @@ export interface AppendAssistantTurnOptions {
   turnId?: string;
   newThreadId?: string;
   forkedFrom?: string;
+  host?: string;
+  hostId?: string;
   newStatus?: ThreadStatus;
   nextDefaultTarget?: string;
   timestamp?: string;
@@ -334,6 +340,12 @@ export function appendAssistantTurn(
   if (opts.turnId) {
     fmPatch.last_synced_turn = opts.turnId;
   }
+  if (opts.host && !split.data.host) {
+    fmPatch.host = opts.host;
+  }
+  if (opts.hostId && !split.data.host_id) {
+    fmPatch.host_id = opts.hostId;
+  }
 
   nextDoc = updateFrontmatter(nextDoc, fmPatch);
   return {
@@ -375,6 +387,8 @@ export interface AppendTurnPairOptions {
   turnId?: string;
   newThreadId?: string;
   forkedFrom?: string;
+  host?: string;
+  hostId?: string;
   newStatus?: ThreadStatus;
   replaceDraftZone?: boolean;
   nextDefaultTarget?: string; // e.g. "@认知导师"
@@ -467,6 +481,12 @@ export function appendTurnPair(
   }
   if (opts.turnId) {
     fmPatch.last_synced_turn = opts.turnId;
+  }
+  if (opts.host && !split.data.host) {
+    fmPatch.host = opts.host;
+  }
+  if (opts.hostId && !split.data.host_id) {
+    fmPatch.host_id = opts.hostId;
   }
 
   nextDoc = updateFrontmatter(nextDoc, fmPatch);

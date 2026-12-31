@@ -12,6 +12,8 @@ import { EditorView } from "@codemirror/view";
 import {
   AgentPostSettings,
   DEFAULT_SETTINGS,
+  KnownHostRecord,
+  LocalDeviceConfig,
   ProviderId,
   ReceiptRecord,
   RuntimeStatus,
@@ -21,6 +23,14 @@ import {
 import { AgentPostSettingTab } from "./settings";
 import { ContactsRegistry } from "./registry/contacts";
 import { ReceiptStore } from "./registry/receipts";
+import {
+  evaluateHostOwnership,
+  loadLocalDeviceConfig,
+  loadLocalReceipts,
+  saveLocalDeviceConfig,
+  saveLocalReceipts,
+  toKnownHostRecord,
+} from "./registry/device";
 import { CodexAdapter } from "./adapters/codex";
 import { AgyAdapter } from "./adapters/agy";
 import { RelayEngine } from "./engine/relay";
@@ -152,6 +162,7 @@ class ObsidianVaultBridge implements VaultBridge {
 
 export default class AgentPostPlugin extends Plugin {
   settings: AgentPostSettings = { ...DEFAULT_SETTINGS };
+  deviceConfig!: LocalDeviceConfig;
   private vaultBridge!: ObsidianVaultBridge;
   private contacts!: ContactsRegistry;
   private receipts!: ReceiptStore;
@@ -173,6 +184,16 @@ export default class AgentPostPlugin extends Plugin {
 
   async onload(): Promise<void> {
     await this.loadPluginData();
+    this.deviceConfig = loadLocalDeviceConfig({
+      codexPath: this.settings.codexPath,
+      agyPath: this.settings.agyPath,
+    });
+    const vaultKey = this.app.vault.getName() || "default";
+    this.savedReceiptsCache = loadLocalReceipts(
+      vaultKey,
+      this.savedReceiptsCache
+    );
+    await this.registerLocalHostInVault();
 
     this.vaultBridge = new ObsidianVaultBridge(this.app);
     this.contacts = new ContactsRegistry();
@@ -180,13 +201,13 @@ export default class AgentPostPlugin extends Plugin {
       load: async () => this.savedReceiptsCache,
       save: async (recs) => {
         this.savedReceiptsCache = recs;
-        await this.persistPluginData();
+        saveLocalReceipts(vaultKey, recs);
       },
     });
     await this.receipts.init();
 
-    this.codexAdapter = new CodexAdapter(() => this.settings.codexPath);
-    this.agyAdapter = new AgyAdapter(() => this.settings.agyPath);
+    this.codexAdapter = new CodexAdapter(() => this.deviceConfig.codexPath);
+    this.agyAdapter = new AgyAdapter(() => this.deviceConfig.agyPath);
 
     const adapters = {
       codex: this.codexAdapter,
@@ -226,7 +247,8 @@ export default class AgentPostPlugin extends Plugin {
             }, 190);
           }
         },
-      }
+      },
+      () => this.deviceConfig
     );
 
     this.syncEngine = new ExternalSyncEngine(
@@ -234,7 +256,8 @@ export default class AgentPostPlugin extends Plugin {
       this.contacts,
       adapters,
       this.relay,
-      () => this.settings
+      () => this.settings,
+      () => this.deviceConfig
     );
 
     this.fileExplorerBadges = new FileExplorerStatusDecorator(
@@ -257,6 +280,7 @@ export default class AgentPostPlugin extends Plugin {
         getActiveFilePath: () => this.app.workspace.getActiveFile()?.path ?? null,
         getActiveRun: (fp) => this.relay.getActiveRunForFile(fp),
         getExternalRun: (fp) => this.syncEngine.getExternalRunForFile(fp),
+        getRemoteOwnerLabel: (fp) => this.getRemoteOwnerLabelForFile(fp),
         subscribeActiveRuns: (listener) => {
           this.activeRunListeners.add(listener);
           return () => this.activeRunListeners.delete(listener);
@@ -441,8 +465,10 @@ export default class AgentPostPlugin extends Plugin {
 
       this.fileExplorerBadges.refresh();
 
-      // Sync any stale bottom checkbox handles after renames, then process pending triggers
+      // Sync any stale bottom checkbox handles after renames, backfill local host metadata,
+      // then process pending triggers
       await this.syncAllStaleDraftGateHandles();
+      void this.backfillLocalLegacyThreadHosts();
       void this.relay.processAllPendingFiles();
       this.restartSyncTimer();
       this.startExternalRunPollTimer();
@@ -557,6 +583,7 @@ export default class AgentPostPlugin extends Plugin {
     for (const r of this.syncEngine.getAllExternalRuns()) runningFiles.add(r.filePath);
     const activeRuns = runningFiles.size;
     const parts: string[] = [];
+    if (this.deviceConfig?.role === "client") parts.push("🖥 仅客户端");
     if (counts.unread > 0) parts.push(`📬 ${counts.unread} 未读`);
     if (counts.waiting > 0) parts.push(`🚦 ${counts.waiting} 待放行`);
     if (activeRuns > 0) parts.push(`⏳ ${activeRuns} 运行中`);
@@ -621,9 +648,19 @@ export default class AgentPostPlugin extends Plugin {
   }
 
   private openNewThreadModal(): void {
+    const hosts: KnownHostRecord[] = Object.values(
+      this.settings.knownHosts ?? {}
+    ).sort((a, b) => b.lastSeenAt - a.lastSeenAt);
+    const defaultHost =
+      this.deviceConfig.role === "runner"
+        ? this.deviceConfig.hostId
+        : this.settings.defaultHostId || hosts[0]?.hostId || "";
+
     new NewNamedAgentModal(
       this.app,
       this.settings.defaultProvider,
+      hosts,
+      defaultHost,
       async (res) => {
         await this.createNamedAgentFile(res);
       }
@@ -781,6 +818,21 @@ export default class AgentPostPlugin extends Plugin {
         if (!contact) return false;
         if (!checking) {
           this.openRenameAgentModal(file, contact.handle);
+        }
+        return true;
+      },
+    });
+
+    this.addCommand({
+      id: "claim-thread-to-this-host",
+      name: "将此 Agent 会话接管到本机 (Claim Thread on This Machine)",
+      checkCallback: (checking) => {
+        const file = this.app.workspace.getActiveFile();
+        if (!file) return false;
+        const contact = this.contacts.getByFilePath(file.path);
+        if (!contact || this.deviceConfig.role === "client") return false;
+        if (!checking) {
+          void this.claimThreadToThisHost(file, contact.threadId, contact.provider);
         }
         return true;
       },
@@ -1153,6 +1205,17 @@ export default class AgentPostPlugin extends Plugin {
       });
     }
 
+    // If this machine is client-only or the thread belongs to another host, leave `- [x]`
+    // in place so the owning runner machine picks it up cleanly via sync.
+    const remoteOwner = this.getRemoteOwnerLabelForFile(filePath);
+    if (remoteOwner) {
+      new Notice(
+        `已写入发送标记，等待归属主机 [${remoteOwner}] 通过同步执行`,
+        5000
+      );
+      return;
+    }
+
     // Dispatch immediately without waiting for debounce; move cursor to fresh `## @me` once committed
     this.clearDebounce(filePath);
     const runPromise = this.relay.processFile(filePath);
@@ -1186,6 +1249,8 @@ export default class AgentPostPlugin extends Plugin {
     provider: ProviderId;
     description: string;
     aliases: string[];
+    hostId?: string;
+    hostName?: string;
   }): Promise<void> {
     const existing = this.contacts.resolve(res.handle);
     if (existing && !existing.isBuiltin) {
@@ -1193,12 +1258,27 @@ export default class AgentPostPlugin extends Plugin {
       return;
     }
 
+    const assignedHostId =
+      res.hostId ||
+      (this.deviceConfig.role === "runner"
+        ? this.deviceConfig.hostId
+        : this.settings.defaultHostId || undefined);
+    const assignedHostName =
+      res.hostName ||
+      (assignedHostId === this.deviceConfig.hostId
+        ? this.deviceConfig.hostName
+        : assignedHostId
+          ? this.settings.knownHosts?.[assignedHostId]?.hostName
+          : undefined);
+
     await this.vaultBridge.ensureFolder(this.settings.threadsFolder);
     const safeName = res.handle.replace(/[\\/:*?"<>|]/g, "-");
     const filePath = `${this.settings.threadsFolder}/${safeName}.md`;
     const content = renderNewThreadDocument({
       handle: res.handle,
       provider: res.provider,
+      host: assignedHostName,
+      hostId: assignedHostId,
       description: res.description,
       aliases: res.aliases,
       origin: "obsidian",
@@ -1271,6 +1351,8 @@ export default class AgentPostPlugin extends Plugin {
       handle: opts.handle,
       provider: summary.provider,
       threadId: summary.externalId,
+      host: this.deviceConfig.hostName,
+      hostId: this.deviceConfig.hostId,
       origin: "external",
       appSource: summary.appSource,
       description: opts.description,
@@ -1775,6 +1857,107 @@ export default class AgentPostPlugin extends Plugin {
     }
   }
 
+  private getRemoteOwnerLabelForFile(filePath: string): string | null {
+    const contact = this.contacts.getByFilePath(filePath);
+    const decision = evaluateHostOwnership({
+      device: this.deviceConfig,
+      defaultHostId: this.settings.defaultHostId,
+      knownHosts: this.settings.knownHosts,
+      targetHostId: contact?.hostId,
+      targetHostName: contact?.host,
+      targetThreadId: contact?.threadId || undefined,
+    });
+    if (decision.action === "run") return null;
+    return decision.ownerLabel || "主执行机";
+  }
+
+  private async registerLocalHostInVault(): Promise<void> {
+    if (this.deviceConfig.role !== "runner") return;
+    let dirty = false;
+    const known = { ...(this.settings.knownHosts ?? {}) };
+    const existing = known[this.deviceConfig.hostId];
+    if (
+      !existing ||
+      existing.hostName !== this.deviceConfig.hostName ||
+      Date.now() - existing.lastSeenAt > 3600_000
+    ) {
+      known[this.deviceConfig.hostId] = toKnownHostRecord(this.deviceConfig);
+      this.settings.knownHosts = known;
+      dirty = true;
+    }
+    if (!this.settings.defaultHostId) {
+      this.settings.defaultHostId = this.deviceConfig.hostId;
+      dirty = true;
+    }
+    if (dirty) {
+      await this.saveSettings();
+    }
+  }
+
+  private async backfillLocalLegacyThreadHosts(): Promise<void> {
+    if (this.deviceConfig.role === "client") return;
+    for (const contact of this.contacts.listAll(false)) {
+      if (!contact.filePath || contact.hostId || contact.host) continue;
+      if (!contact.threadId) continue;
+      const adapter =
+        contact.provider === "codex" ? this.codexAdapter : this.agyAdapter;
+      const owns = await adapter.hasLocalThread(contact.threadId).catch(() => false);
+      if (!owns) continue;
+      if (!(await this.vaultBridge.exists(contact.filePath))) continue;
+      await this.vaultBridge.process(contact.filePath, (doc) =>
+        updateFrontmatter(doc, {
+          host: this.deviceConfig.hostName,
+          host_id: this.deviceConfig.hostId,
+        })
+      );
+      this.contacts.upsertFromDocument(
+        contact.filePath,
+        await this.vaultBridge.read(contact.filePath)
+      );
+    }
+  }
+
+  private async claimThreadToThisHost(
+    file: TFile,
+    oldThreadId: string,
+    provider: ProviderId
+  ): Promise<void> {
+    const adapter = provider === "codex" ? this.codexAdapter : this.agyAdapter;
+    const hasLocal = oldThreadId
+      ? await adapter.hasLocalThread(oldThreadId).catch(() => false)
+      : false;
+
+    await this.vaultBridge.process(file.path, (doc) => {
+      const patch: Record<string, unknown> = {
+        host: this.deviceConfig.hostName,
+        host_id: this.deviceConfig.hostId,
+        updated: formatTimestamp(),
+      };
+      if (oldThreadId && !hasLocal) {
+        patch.forked_from = oldThreadId;
+        patch.thread_id = "";
+      }
+      return updateFrontmatter(doc, patch);
+    });
+    this.contacts.upsertFromDocument(
+      file.path,
+      await this.vaultBridge.read(file.path)
+    );
+    this.refreshStatusBar();
+    this.refreshActiveEditorWidgets();
+    new Notice(
+      hasLocal
+        ? `已将本会话归属切换为本机 (${this.deviceConfig.hostName})`
+        : `已接管到本机 (${this.deviceConfig.hostName})，下一轮将自动携带近期历史续建会话`
+    );
+  }
+
+  async saveDeviceConfig(): Promise<void> {
+    saveLocalDeviceConfig(this.deviceConfig);
+    await this.registerLocalHostInVault();
+    this.refreshActiveEditorWidgets();
+  }
+
   private async loadPluginData(): Promise<void> {
     const raw = (await this.loadData()) as PersistedPluginData | null;
     this.settings = { ...DEFAULT_SETTINGS, ...(raw?.settings ?? {}) };
@@ -1786,9 +1969,14 @@ export default class AgentPostPlugin extends Plugin {
   }
 
   private async persistPluginData(): Promise<void> {
+    // Store ONLY Vault-shared settings in synced data.json (device paths & receipts live in localStorage)
+    const sharedSettings: AgentPostSettings = {
+      ...this.settings,
+      codexPath: "",
+      agyPath: "",
+    };
     const payload: PersistedPluginData = {
-      settings: this.settings,
-      receipts: this.savedReceiptsCache,
+      settings: sharedSettings,
     };
     await this.saveData(payload);
   }

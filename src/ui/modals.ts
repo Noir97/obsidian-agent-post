@@ -8,6 +8,7 @@ import {
 import {
   AgentContact,
   ExternalThreadSummary,
+  KnownHostRecord,
   ProviderId,
   SyncMode,
 } from "../types";
@@ -18,6 +19,8 @@ export interface NewAgentModalResult {
   provider: ProviderId;
   description: string;
   aliases: string[];
+  hostId?: string;
+  hostName?: string;
 }
 
 export class NewNamedAgentModal extends Modal {
@@ -25,14 +28,18 @@ export class NewNamedAgentModal extends Modal {
   private provider: ProviderId;
   private description = "";
   private aliasesRaw = "";
+  private selectedHostId: string;
 
   constructor(
     app: App,
     defaultProvider: ProviderId,
+    private hostOptions: KnownHostRecord[],
+    defaultHostId: string,
     private onSubmit: (result: NewAgentModalResult) => Promise<void>
   ) {
     super(app);
     this.provider = defaultProvider;
+    this.selectedHostId = defaultHostId || hostOptions[0]?.hostId || "";
   }
 
   onOpen(): void {
@@ -60,6 +67,23 @@ export class NewNamedAgentModal extends Modal {
             this.provider = v as ProviderId;
           })
       );
+
+    if (this.hostOptions.length > 0) {
+      new Setting(contentEl)
+        .setName("归属执行主机")
+        .setDesc("多机同步 Vault 时，仅归属主机负责运行该会话（避免重复抢单）")
+        .addDropdown((d) => {
+          for (const h of this.hostOptions) {
+            d.addOption(h.hostId, `${h.hostName} (${h.platform})`);
+          }
+          if (this.selectedHostId) {
+            d.setValue(this.selectedHostId);
+          }
+          d.onChange((v) => {
+            this.selectedHostId = v;
+          });
+        });
+    }
 
     new Setting(contentEl)
       .setName("角色简介（选填）")
@@ -91,12 +115,17 @@ export class NewNamedAgentModal extends Modal {
             .split(/[,，]/)
             .map((s) => normalizeHandle(s))
             .filter(Boolean);
+          const chosenHost = this.hostOptions.find(
+            (h) => h.hostId === this.selectedHostId
+          );
           this.close();
           await this.onSubmit({
             handle: this.handle,
             provider: this.provider,
             description: this.description,
             aliases,
+            hostId: chosenHost?.hostId,
+            hostName: chosenHost?.hostName,
           });
         })
     );
