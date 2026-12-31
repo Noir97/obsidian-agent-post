@@ -17,7 +17,9 @@ Most AI agent tools for Obsidian or desktop (Orca, IDE chat sidebars, etc.) trap
 3. **Checkbox Gate (`- [ ]` → `- [x]`)**: Write drafts freely without accidental sends. When ready, tick the checkbox (1 tap on iPhone/iPad, or `⌘+Enter` on Desktop) to dispatch.
 4. **Isomorphic Cross-Agent Messaging**: Agents can delegate to each other using the exact same Markdown line (`- [ ] @审查官 ...`). Human-gated by default (zero runaway token loops), with optional bounded auto-relay (`relay_mode: auto-bounded`, `max_hops`, `relay_allow`).
 5. **Native Markdown Mid-Turn Steering**: Sending a message immediately commits your turn and opens a fresh `---` + `## @me` draft zone underneath. While the agent is running, keep writing, paste screenshots (`![[...png]]`), or link `[[notes]]` and press `⌘+Enter` to steer mid-flight — native `turn/steer` on Codex (`codex app-server --stdio`) and seamless same-session cancel-and-redirect on Antigravity (`agy acp --stdio`).
-6. **Zero Custom List UI + Subtle File Explorer Badges**: Uses Obsidian's native **Bases** (`Agent Hub.base`), a plain-text **`Agent Inbox.md`**, batch import for recent active threads, and subtle File Explorer status dots/badges (`running` / `unread` / `waiting` / `error` / `CODEX` / `AGY`) with parent folder rollups.
+6. **Zero Custom List UI + Subtle File Explorer Badges**: Uses Obsidian's native **Bases** (`Agent Hub.base`), a plain-text **`Agent Inbox.md`**, batch import for recent active threads (filtering out Codex/Antigravity sub-agents), pinned `Agent Post` root folder, and subtle File Explorer status dots/badges (`running` / `unread` / `waiting` / `error` / `CODEX` / `AGY`) with parent folder rollups and real-time external running state detection.
+7. **Multi-Host & Cross-Device Safe**: Supports synced Vaults across multiple Macs/PCs and Mobile — device-local CLI paths & receipts stay isolated in `localStorage`, threads record `host` / `host_id` ownership so only the owning runner dispatches (plus a **Client-Only** mode and **Claim Thread on This Machine** handoff), and Codex threads locked by Codex Desktop App bridge seamlessly via `codex queue` without forking.
+8. **Built for Real Daily Work**: Right-click any Agent reply to quote it with its `Txxx` turn citation into `## @me`, manage participants (`+拉人` / remove / toggle `auto-bounded`) on existing Rooms with automatic rename cascading, and guide Agents to save user-facing deliverables under `Agent Post/Artifacts/<Handle>/` for direct wikilink preview in Obsidian.
 
 ---
 
@@ -28,14 +30,17 @@ Most AI agent tools for Obsidian or desktop (Orca, IDE chat sidebars, etc.) trap
 - Local **Codex CLI** (`codex`, logged in) and/or **Antigravity CLI** (`agy`, logged in)
 - Zero API keys to re-enter — Agent Post reuses your existing local CLI authentication.
 
-### Build & Install
+### Install
 
-```bash
-npm install
-npm run build
-```
-
-Copy `main.js`, `manifest.json`, and `styles.css` into `<YourVault>/.obsidian/plugins/agent-post/`, then enable **Agent Post** in Obsidian Settings → Community Plugins.
+- **Option A — GitHub Release / BRAT (Recommended)**:
+  1. Download `main.js`, `manifest.json`, and `styles.css` from the latest [GitHub Release](https://github.com/Noir97/obsidian-agent-post/releases/latest) into `<YourVault>/.obsidian/plugins/agent-post/`.
+  2. Enable **Agent Post** in Obsidian Settings → Community Plugins.
+- **Option B — Build from Source**:
+  ```bash
+  npm install
+  npm run build
+  ```
+  Copy `main.js`, `manifest.json`, and `styles.css` into `<YourVault>/.obsidian/plugins/agent-post/`, then enable **Agent Post** in Obsidian Settings → Community Plugins.
 
 ### First 60 Seconds
 
