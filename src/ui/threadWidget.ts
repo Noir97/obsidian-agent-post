@@ -14,6 +14,7 @@ import {
 } from "@codemirror/state";
 import { ActiveRunState } from "../engine/relay";
 import { ExternalActiveRun } from "../engine/sync";
+import { t } from "../i18n";
 import { UNCHECKED_DRAFT_GATE_RE } from "../protocol/markdown";
 
 export const refreshThreadWidgetEffect = StateEffect.define<void>();
@@ -110,7 +111,7 @@ class DraftActionBarWidget extends WidgetType {
 
       const hint = document.createElement("span");
       hint.className = "ap-inline-hint";
-      hint.textContent = "在上方 ## @me 写字或贴图，按 ⌘↵ 即刻中途纠偏";
+      hint.textContent = t("bar.hintRunning");
       actionRow.appendChild(hint);
 
       const btnGroup = document.createElement("div");
@@ -118,13 +119,13 @@ class DraftActionBarWidget extends WidgetType {
 
       const stopBtn = document.createElement("button");
       stopBtn.className = "ap-inline-btn ap-inline-btn-danger";
-      stopBtn.textContent = "停止";
+      stopBtn.textContent = t("bar.stop");
       stopBtn.type = "button";
       btnGroup.appendChild(stopBtn);
 
       const steerBtn = document.createElement("button");
       steerBtn.className = "ap-inline-btn ap-inline-btn-primary mod-cta";
-      steerBtn.textContent = "中途纠偏 ⌘↵";
+      steerBtn.textContent = t("bar.steer");
       steerBtn.type = "button";
       steerBtn.onmousedown = (e) => {
         e.preventDefault();
@@ -149,12 +150,12 @@ class DraftActionBarWidget extends WidgetType {
         if (cur.steerController) {
           modePill.style.display = "";
           const isNative = cur.steerController.mode === "native";
-          modePill.textContent = isNative ? "原生 Steer" : "转向 Steer";
+          modePill.textContent = isNative
+            ? t("bar.steerNative")
+            : t("bar.steerRedirect");
           modePill.setAttribute(
             "aria-label",
-            isNative
-              ? "Codex app-server 原生 turn/steer，不中断当前任务"
-              : "Antigravity ACP 中止当前步骤并在同会话立刻转向"
+            isNative ? t("bar.steerNativeAria") : t("bar.steerRedirectAria")
           );
         } else {
           modePill.style.display = "none";
@@ -210,7 +211,7 @@ class DraftActionBarWidget extends WidgetType {
       const renderExtStatus = () => {
         const cur = this.callbacks.getExternalRun?.(this.filePath);
         if (!cur) return;
-        status.textContent = `${cur.statusText} · 完成后自动同步`;
+        status.textContent = t("bar.externalSuffix", { text: cur.statusText });
       };
       renderExtStatus();
       wrap.appendChild(left);
@@ -228,7 +229,7 @@ class DraftActionBarWidget extends WidgetType {
 
       const sendBtn = document.createElement("button");
       sendBtn.className = "ap-inline-btn";
-      sendBtn.textContent = "仍要发送 ⌘↵";
+      sendBtn.textContent = t("bar.forceSend");
       sendBtn.type = "button";
       sendBtn.onmousedown = (e) => {
         e.preventDefault();
@@ -248,8 +249,8 @@ class DraftActionBarWidget extends WidgetType {
     const sendBtn = document.createElement("button");
     sendBtn.className = "ap-inline-btn ap-inline-btn-primary mod-cta";
     sendBtn.textContent = this.remoteOwnerLabel
-      ? `投递给 ${this.remoteOwnerLabel} ⌘↵`
-      : "确认发送 ⌘↵";
+      ? t("bar.sendRemote", { host: this.remoteOwnerLabel })
+      : t("bar.send");
     sendBtn.type = "button";
     sendBtn.onmousedown = (e) => {
       e.preventDefault();
@@ -260,7 +261,7 @@ class DraftActionBarWidget extends WidgetType {
     if (this.isRoom && this.callbacks.onManageRoomParticipants) {
       const membersBtn = document.createElement("button");
       membersBtn.className = "ap-inline-btn";
-      membersBtn.textContent = "管理成员 (+拉人)";
+      membersBtn.textContent = t("bar.manageMembers");
       membersBtn.type = "button";
       membersBtn.onmousedown = (e) => {
         e.preventDefault();
@@ -271,7 +272,7 @@ class DraftActionBarWidget extends WidgetType {
 
     const switchBtn = document.createElement("button");
     switchBtn.className = "ap-inline-btn";
-    switchBtn.textContent = this.isRoom ? "仅发某位" : "切换 @Agent";
+    switchBtn.textContent = this.isRoom ? t("bar.onlyOne") : t("bar.switchAgent");
     switchBtn.type = "button";
     switchBtn.onmousedown = (e) => {
       e.preventDefault();
@@ -284,8 +285,8 @@ class DraftActionBarWidget extends WidgetType {
     const hint = document.createElement("span");
     hint.className = "ap-inline-hint";
     hint.textContent = this.remoteOwnerLabel
-      ? `🖥 归属主机：${this.remoteOwnerLabel} · 打勾后由归属机同步执行`
-      : "勾选复选框或按 ⌘↵ 派发 · 草稿期绝不误触发";
+      ? t("bar.hintRemote", { host: this.remoteOwnerLabel })
+      : t("bar.hintIdle");
     wrap.appendChild(hint);
 
     return host;

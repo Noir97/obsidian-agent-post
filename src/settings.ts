@@ -1,6 +1,7 @@
 import { App, Notice, PluginSettingTab, Setting } from "obsidian";
 import type AgentPostPlugin from "./main";
-import { DeviceRole, ProviderId } from "./types";
+import { setUiLocalePreference, t } from "./i18n";
+import { DeviceRole, LocalePreference, ProviderId } from "./types";
 
 export class AgentPostSettingTab extends PluginSettingTab {
   constructor(app: App, private plugin: AgentPostPlugin) {
@@ -11,29 +12,47 @@ export class AgentPostSettingTab extends PluginSettingTab {
     const { containerEl } = this;
     containerEl.empty();
 
-    containerEl.createEl("h2", { text: "Agent Post — 设置" });
+    containerEl.createEl("h2", { text: t("settings.title") });
     containerEl.createEl("p", {
-      text: "Append-Only Markdown 文档即会话 + 通讯录 @handle 映射 + 复选框门控跨 Agent 通信。",
+      text: t("settings.subtitle"),
       cls: "setting-item-description",
     });
+
+    new Setting(containerEl)
+      .setName(t("settings.langName"))
+      .setDesc(t("settings.langDesc"))
+      .addDropdown((d) =>
+        d
+          .addOption("auto", t("settings.langAuto"))
+          .addOption("zh", "简体中文")
+          .addOption("en", "English")
+          .setValue(this.plugin.settings.uiLanguage || "auto")
+          .onChange(async (val) => {
+            this.plugin.settings.uiLanguage = val as LocalePreference;
+            setUiLocalePreference(this.plugin.settings.uiLanguage);
+            await this.plugin.saveSettings();
+            this.plugin.refreshStatusBar();
+            this.display();
+          })
+      );
 
     // Runtime diagnostics block
     const diagBox = containerEl.createDiv({ cls: "ap-diag-box" });
     diagBox.createEl("div", {
-      text: "点击下方「检测运行环境」验证本机 Codex、Antigravity、Claude Code 与 WorkBuddy CLI 连通性。",
+      text: t("settings.diagIntro"),
       cls: "ap-diag-text",
     });
 
     new Setting(containerEl)
-      .setName("检测本机 Agent 运行环境")
-      .setDesc("自动探测 codex / agy / claude / workbuddy CLI 路径、版本与登录态")
+      .setName(t("settings.diagName"))
+      .setDesc(t("settings.diagDesc"))
       .addButton((btn) =>
         btn
-          .setButtonText("一键检测")
+          .setButtonText(t("settings.diagBtn"))
           .setCta()
           .onClick(async () => {
             btn.setDisabled(true);
-            btn.setButtonText("检测中...");
+            btn.setButtonText(t("settings.diagRunning"));
             diagBox.empty();
             try {
               const results = await this.plugin.detectRuntimes();
@@ -44,18 +63,18 @@ export class AgentPostSettingTab extends PluginSettingTab {
                   `${icon} ${r.provider.toUpperCase()}: ${
                     r.available
                       ? `${r.version || "OK"} (${r.executablePath})${r.authHint ? " · " + r.authHint : ""}`
-                      : r.error || "未检测到"
+                      : r.error || "Not found"
                   }`
                 );
               }
             } finally {
               btn.setDisabled(false);
-              btn.setButtonText("一键检测");
+              btn.setButtonText(t("settings.diagBtn"));
             }
           })
       );
 
-    containerEl.createEl("h3", { text: "本机设备与多机协同（设备配置仅存本机，不随 iCloud 同步）" });
+    containerEl.createEl("h3", { text: t("settings.sectionDevice") });
 
     new Setting(containerEl)
       .setName("本机设备角色")
@@ -207,11 +226,11 @@ export class AgentPostSettingTab extends PluginSettingTab {
         })
       );
 
-    containerEl.createEl("h3", { text: "Agent CLI 平台适配（Codex / Antigravity / Claude Code / WorkBuddy）" });
+    containerEl.createEl("h3", { text: t("settings.sectionProviders") });
 
     new Setting(containerEl)
-      .setName("默认平台")
-      .setDesc("新建会话时的默认 Agent 平台")
+      .setName(t("settings.defaultProvider"))
+      .setDesc(t("settings.defaultProviderDesc"))
       .addDropdown((d) =>
         d
           .addOption("codex", "Codex")

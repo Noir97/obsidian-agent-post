@@ -1,6 +1,7 @@
 import { App, TFile } from "obsidian";
 import { ActiveRunState } from "../engine/relay";
 import { ExternalActiveRun } from "../engine/sync";
+import { t } from "../i18n";
 import { ContactsRegistry } from "../registry/contacts";
 import { AgentPostSettings, ProviderId, ThreadStatus } from "../types";
 
@@ -99,46 +100,46 @@ export function resolveThreadBadgeSpec(input: ThreadBadgeInput): ThreadBadgeSpec
               ? "WB"
               : "AGENT";
 
-  let statusLabel = "空闲";
+  let statusLabel = t("badge.idle");
   let badgeText = platformTag;
   let badgeVariant: ThreadBadgeSpec["badgeVariant"] = "provider";
 
   switch (effectiveStatus) {
     case "running":
       statusLabel = input.activeRun?.statusText
-        ? `运行中 · ${input.activeRun.statusText}`
-        : "运行中";
-      badgeText = "运行中";
+        ? t("badge.runningTooltip", { text: input.activeRun.statusText })
+        : t("badge.running");
+      badgeText = t("badge.running");
       badgeVariant = "running";
       break;
     case "queued":
-      statusLabel = "排队中";
-      badgeText = "排队";
+      statusLabel = t("badge.queuedTooltip");
+      badgeText = t("badge.queued");
       badgeVariant = "running";
       break;
     case "unread":
-      statusLabel = "有未读回复";
-      badgeText = "未读";
+      statusLabel = t("badge.unreadTooltip");
+      badgeText = t("badge.unread");
       badgeVariant = "unread";
       break;
     case "waiting":
-      statusLabel = "待勾选放行跨 Agent 协作";
-      badgeText = "待放行";
+      statusLabel = t("badge.waitingTooltip");
+      badgeText = t("badge.waiting");
       badgeVariant = "waiting";
       break;
     case "error":
-      statusLabel = "上次执行异常";
-      badgeText = "异常";
+      statusLabel = t("badge.errorTooltip");
+      badgeText = t("badge.error");
       badgeVariant = "error";
       break;
     case "draft":
-      statusLabel = "草稿 / 待配置";
-      badgeText = "草稿";
+      statusLabel = t("badge.draftTooltip");
+      badgeText = t("badge.draft");
       badgeVariant = "draft";
       break;
     case "idle":
     default:
-      statusLabel = "空闲";
+      statusLabel = t("badge.idle");
       badgeText = platformTag;
       badgeVariant = "provider";
       break;

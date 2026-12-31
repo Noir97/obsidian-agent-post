@@ -16,10 +16,12 @@ import {
 import {
   buildAugmentedPath,
   hydrateLoginShellPath,
+  needsWindowsShell,
   querySqliteJson,
   resolveExecutable,
   runQuickCommand,
 } from "./base";
+import { WarmJsonRpcPool, WarmRpcWorker } from "./rpcPool";
 import { formatTimestamp } from "../protocol/formatter";
 
 interface AgySummaryRow {
@@ -47,8 +49,13 @@ interface JsonRpcMessage {
 export class AgyAdapter implements AgentAdapter {
   readonly id = "agy" as const;
   private transcriptPathCache = new Map<string, string>();
+  private acpPool = new WarmJsonRpcPool(5 * 60 * 1000, 2);
 
   constructor(private getExecutableOverride: () => string) {}
+
+  dispose(): void {
+    this.acpPool.disposeAll();
+  }
 
   private geminiDir(): string {
     return path.join(os.homedir(), ".gemini");
@@ -327,19 +334,15 @@ export class AgyAdapter implements AgentAdapter {
       LANG: process.env.LANG || "en_US.UTF-8",
     };
 
-    const child = spawn(bin, args, {
-      cwd: request.cwd,
-      env,
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-
-    let nextRpcId = 1;
-    let stdoutBuf = "";
+    const poolKey = `${bin}\0${request.cwd}\0${args.join("\0")}`;
+    let nextRpcId = Math.floor(Math.random() * 100_000) + 10;
     let stderrBuf = "";
     let activeSessionId = request.threadId ?? "";
     let streamedReply = "";
     let lastMessageId: string | undefined;
     let finished = false;
+    let reusable = false;
+    let worker: WarmRpcWorker | null = null;
     const toolsUsed: string[] = [];
     const queuedSteers: Array<{ text: string; images?: ImageAttachment[] }> = [];
 
@@ -353,9 +356,7 @@ export class AgyAdapter implements AgentAdapter {
     >();
 
     const sendRpc = (msg: Record<string, unknown>): void => {
-      if (!child.killed && child.stdin.writable) {
-        child.stdin.write(JSON.stringify(msg) + "\n", "utf8");
-      }
+      worker?.send(msg);
     };
 
     const callRpc = (
@@ -509,29 +510,25 @@ export class AgyAdapter implements AgentAdapter {
       pending.clear();
     };
 
-    child.stdout.on("data", (chunk: Buffer) => {
-      stdoutBuf += chunk.toString("utf8");
-      const lines = stdoutBuf.split(/\r?\n/);
-      stdoutBuf = lines.pop() ?? "";
-      for (const ln of lines) {
-        if (ln.trim()) handleMessage(ln);
-      }
-    });
-
-    child.stderr.on("data", (chunk: Buffer) => {
-      stderrBuf += chunk.toString("utf8");
-    });
-
-    child.on("error", (err) => failAllPending(err));
-    child.on("close", (code) => {
-      if (pending.size > 0) {
-        failAllPending(
-          new Error(stderrBuf.trim() || `agy acp 进程意外退出 (${code})`)
-        );
-      }
-    });
+    const attachTurnHandlers = (w: WarmRpcWorker) => {
+      w.setHandlers({
+        onMessage: handleMessage,
+        onStderr: (chunk) => {
+          stderrBuf += chunk;
+        },
+        onError: (err) => failAllPending(err),
+        onClose: (code) => {
+          if (pending.size > 0) {
+            failAllPending(
+              new Error(stderrBuf.trim() || `agy acp 进程意外退出 (${code})`)
+            );
+          }
+        },
+      });
+    };
 
     const onAbort = () => {
+      reusable = false;
       if (activeSessionId) {
         sendRpc({
           jsonrpc: "2.0",
@@ -540,49 +537,42 @@ export class AgyAdapter implements AgentAdapter {
         });
       }
       failAllPending(new Error("已手动取消执行"));
-      cleanupChild();
-    };
-
-    const cleanupChild = () => {
-      if (request.signal) {
-        request.signal.removeEventListener("abort", onAbort);
-      }
-      try {
-        child.stdin.end();
-      } catch {
-        // ignore
-      }
-      try {
-        child.kill("SIGTERM");
-        setTimeout(() => {
-          try {
-            child.kill("SIGKILL");
-          } catch {
-            // already exited
-          }
-        }, 1200);
-      } catch {
-        // ignore
+      if (worker) {
+        this.acpPool.discard(worker);
+        worker = null;
       }
     };
 
     if (request.signal) {
       if (request.signal.aborted) {
-        cleanupChild();
         throw new Error("已手动取消执行");
       }
       request.signal.addEventListener("abort", onAbort, { once: true });
     }
 
     try {
-      await callRpc(
-        "initialize",
-        {
-          protocolVersion: 1,
-          clientCapabilities: {},
+      const acquired = await this.acpPool.acquire({
+        poolKey,
+        command: bin,
+        args,
+        cwd: request.cwd,
+        env,
+        shell: needsWindowsShell(bin),
+        initialize: async (freshWorker) => {
+          worker = freshWorker;
+          attachTurnHandlers(freshWorker);
+          await callRpc(
+            "initialize",
+            {
+              protocolVersion: 1,
+              clientCapabilities: {},
+            },
+            20_000
+          );
         },
-        20_000
-      );
+      });
+      worker = acquired.worker;
+      attachTurnHandlers(worker);
 
       if (request.threadId) {
         const resumed = await callRpc(
@@ -630,7 +620,9 @@ export class AgyAdapter implements AgentAdapter {
 
       request.onProgress?.({
         stage: "thinking",
-        message: "Antigravity 思考中...",
+        message: acquired.reused
+          ? "Antigravity 思考中（复用常驻会话）..."
+          : "Antigravity 思考中...",
       });
 
       // Register cancel-and-resend steering controller on the live ACP session
@@ -656,6 +648,7 @@ export class AgyAdapter implements AgentAdapter {
 
       let currentPromptText = request.prompt;
       let currentImages = request.images;
+      let executorRetryCount = 0;
 
       while (true) {
         streamedReply = "";
@@ -691,6 +684,36 @@ export class AgyAdapter implements AgentAdapter {
         }
 
         const replyText = streamedReply.trim();
+
+        // Guard against Antigravity cold-start model-catalog race (`unknown model key MODEL_PLACEHOLDER_...`)
+        // which ACP surfaces as a normal text chunk instead of an RPC error.
+        if (isTransientAgyExecutorError(replyText)) {
+          if (executorRetryCount < 2 && !request.signal?.aborted) {
+            executorRetryCount++;
+            const delayMs = executorRetryCount === 1 ? 1800 : 3000;
+            request.onProgress?.({
+              stage: "starting",
+              message: `Antigravity 模型表冷启动中，${(delayMs / 1000).toFixed(1)}s 后自动重试 (${executorRetryCount}/2)...`,
+            });
+            await new Promise((r) => setTimeout(r, delayMs));
+            if (request.model) {
+              try {
+                await callRpc(
+                  "session/set_model",
+                  { sessionId: activeSessionId, modelId: request.model },
+                  10_000
+                );
+              } catch {
+                // ignore
+              }
+            }
+            continue;
+          }
+          throw new Error(
+            `Antigravity 后端模型初始化暂未就绪（${replyText}），请稍后重试或检查 agy 登录与网络状态。`
+          );
+        }
+
         if (!replyText) {
           const stopReason = String(promptResult?.stopReason ?? "unknown");
           throw new Error(
@@ -698,6 +721,7 @@ export class AgyAdapter implements AgentAdapter {
           );
         }
 
+        reusable = true;
         request.onProgress?.({
           stage: "done",
           message: "Antigravity 已完成回复",
@@ -713,7 +737,17 @@ export class AgyAdapter implements AgentAdapter {
       }
     } finally {
       finished = true;
-      cleanupChild();
+      if (request.signal) {
+        request.signal.removeEventListener("abort", onAbort);
+      }
+      if (worker) {
+        if (reusable && worker.alive && !request.signal?.aborted) {
+          this.acpPool.release(worker);
+        } else {
+          this.acpPool.discard(worker);
+        }
+        worker = null;
+      }
     }
   }
 
@@ -823,6 +857,20 @@ export function detectAgyTranscriptRunningState(
   }
 
   return null;
+}
+
+/**
+ * Detects transient Antigravity cold-start executor construction errors
+ * (e.g. `⚠ failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found`)
+ * that ACP emits as plain assistant text instead of an RPC error.
+ */
+export function isTransientAgyExecutorError(text: string): boolean {
+  const s = text.trim();
+  if (!s || s.length > 400) return false;
+  return (
+    /failed to construct executor:\s*unknown model key\b/i.test(s) ||
+    /unknown model key\s+MODEL_PLACEHOLDER_[A-Z0-9_]+/i.test(s)
+  );
 }
 
 function normalizeAgyTurnId(raw: string): string {

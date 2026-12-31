@@ -17,38 +17,56 @@ export function buildAugmentedPath(basePath = process.env.PATH ?? ""): string {
     candidates.push(...cachedShellPath.split(path.delimiter));
   }
 
-  // Standard user & Homebrew locations
-  candidates.push(
-    path.join(home, ".local", "bin"),
-    "/opt/homebrew/bin",
-    "/opt/homebrew/sbin",
-    "/usr/local/bin",
-    "/usr/bin",
-    "/bin",
-    "/usr/sbin",
-    "/sbin",
-    path.join(home, ".npm-global", "bin"),
-    path.join(home, ".volta", "bin"),
-    path.join(home, ".asdf", "shims"),
-    path.join(home, ".bun", "bin"),
-    "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS"
-  );
+  if (process.platform === "win32") {
+    const appData = process.env.APPDATA || path.join(home, "AppData", "Roaming");
+    const localAppData =
+      process.env.LOCALAPPDATA || path.join(home, "AppData", "Local");
+    const programFiles = process.env.ProgramFiles || "C:\\Program Files";
+    candidates.push(
+      path.join(home, ".local", "bin"),
+      path.join(appData, "npm"),
+      path.join(home, ".volta", "bin"),
+      path.join(home, ".bun", "bin"),
+      path.join(home, "scoop", "shims"),
+      path.join(localAppData, "Microsoft", "WinGet", "Links"),
+      path.join(localAppData, "Programs", "Antigravity", "bin"),
+      path.join(localAppData, "Programs", "Claude"),
+      path.join(programFiles, "nodejs")
+    );
+  } else {
+    // Standard user & Homebrew locations on macOS / Linux
+    candidates.push(
+      path.join(home, ".local", "bin"),
+      "/opt/homebrew/bin",
+      "/opt/homebrew/sbin",
+      "/usr/local/bin",
+      "/usr/bin",
+      "/bin",
+      "/usr/sbin",
+      "/sbin",
+      path.join(home, ".npm-global", "bin"),
+      path.join(home, ".volta", "bin"),
+      path.join(home, ".asdf", "shims"),
+      path.join(home, ".bun", "bin"),
+      "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS"
+    );
 
-  // Discover latest NVM node bin directories on macOS/Linux
-  const nvmDir = path.join(home, ".nvm", "versions", "node");
-  try {
-    if (fs.existsSync(nvmDir)) {
-      const versions = fs
-        .readdirSync(nvmDir)
-        .filter((v) => v.startsWith("v"))
-        .sort()
-        .reverse();
-      for (const v of versions) {
-        candidates.push(path.join(nvmDir, v, "bin"));
+    // Discover latest NVM node bin directories on macOS/Linux
+    const nvmDir = path.join(home, ".nvm", "versions", "node");
+    try {
+      if (fs.existsSync(nvmDir)) {
+        const versions = fs
+          .readdirSync(nvmDir)
+          .filter((v) => v.startsWith("v"))
+          .sort()
+          .reverse();
+        for (const v of versions) {
+          candidates.push(path.join(nvmDir, v, "bin"));
+        }
       }
+    } catch {
+      // Ignore permission errors
     }
-  } catch {
-    // Ignore permission errors
   }
 
   const existing = basePath ? basePath.split(path.delimiter) : [];
@@ -57,6 +75,13 @@ export function buildAugmentedPath(basePath = process.env.PATH ?? ""): string {
     if (p && p.trim()) merged.add(p.trim());
   }
   return Array.from(merged).join(path.delimiter);
+}
+
+/**
+ * Returns true when spawning a Windows `.cmd` / `.bat` shim that requires `shell: true`.
+ */
+export function needsWindowsShell(executable: string): boolean {
+  return process.platform === "win32" && /\.(cmd|bat)$/i.test(executable);
 }
 
 /**
@@ -104,7 +129,7 @@ export function resolveExecutable(
 }
 
 export function expandHome(filePath: string): string {
-  if (filePath.startsWith("~/")) {
+  if (filePath.startsWith("~/") || filePath.startsWith("~\\")) {
     return path.join(os.homedir(), filePath.slice(2));
   }
   return filePath;
@@ -139,7 +164,12 @@ export function runQuickCommand(
       PATH: buildAugmentedPath(),
       LANG: process.env.LANG || "en_US.UTF-8",
     };
-    const child = spawn(executable, args, { env, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(executable, args, {
+      env,
+      shell: needsWindowsShell(executable),
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
     let stdout = "";
     let stderr = "";
     let settled = false;
@@ -181,31 +211,82 @@ export function runQuickCommand(
 
 /**
  * Runs a read-only SQLite query using the system `sqlite3` CLI (`-json`),
- * avoiding native C++ addon ABI mismatches inside Obsidian's Electron runtime.
+ * falling back to Python's stdlib `sqlite3` module when `sqlite3` CLI is unavailable
+ * (common on Windows), avoiding native C++ addon ABI mismatches in Obsidian's Electron runtime.
  */
 export async function querySqliteJson<T = Record<string, unknown>>(
   dbPath: string,
   sql: string,
-  timeoutMs = 5000
+  timeoutMs = 5000,
+  opts?: { forcePythonFallback?: boolean }
 ): Promise<T[]> {
   if (!fs.existsSync(dbPath)) return [];
-  const sqliteBin = resolveExecutable("sqlite3");
-  if (!sqliteBin) return [];
+  const normalizedPath = dbPath.replace(/\\/g, "/");
+  const uri = `file:${normalizedPath}?mode=ro`;
 
-  // Read-only URI mode + short busy timeout so we never lock Codex/Antigravity DBs
-  const uri = `file:${dbPath}?mode=ro`;
-  const res = await runQuickCommand(
-    sqliteBin,
-    ["-json", "-cmd", ".timeout 1500", uri, sql],
-    timeoutMs
-  );
-  if (res.exitCode !== 0 || !res.stdout.trim()) return [];
-  try {
-    const parsed = JSON.parse(res.stdout.trim());
-    return Array.isArray(parsed) ? (parsed as T[]) : [];
-  } catch {
-    return [];
+  const sqliteBin = opts?.forcePythonFallback
+    ? null
+    : resolveExecutable("sqlite3");
+  if (sqliteBin) {
+    const res = await runQuickCommand(
+      sqliteBin,
+      ["-json", "-cmd", ".timeout 1500", uri, sql],
+      timeoutMs
+    );
+    if (res.exitCode === 0 && res.stdout.trim()) {
+      try {
+        const parsed = JSON.parse(res.stdout.trim());
+        return Array.isArray(parsed) ? (parsed as T[]) : [];
+      } catch {
+        // Fall through to Python fallback if sqlite3 version lacks `-json`
+      }
+    }
   }
+
+  return querySqliteViaPython<T>(dbPath, sql, timeoutMs);
+}
+
+async function querySqliteViaPython<T>(
+  dbPath: string,
+  sql: string,
+  timeoutMs: number
+): Promise<T[]> {
+  const pyCandidates: Array<{ bin: string; prefix: string[] }> = [];
+  const py3 = resolveExecutable("python3");
+  if (py3) pyCandidates.push({ bin: py3, prefix: [] });
+  const py = resolveExecutable("python");
+  if (py && py !== py3) pyCandidates.push({ bin: py, prefix: [] });
+  if (process.platform === "win32") {
+    const pyLauncher = resolveExecutable("py");
+    if (pyLauncher) pyCandidates.push({ bin: pyLauncher, prefix: ["-3"] });
+  }
+  if (pyCandidates.length === 0) return [];
+
+  const script =
+    "import sqlite3, json, sys; " +
+    "p = sys.argv[1].replace('\\\\', '/'); " +
+    "conn = sqlite3.connect(f'file:{p}?mode=ro', uri=True, timeout=1.5); " +
+    "conn.row_factory = sqlite3.Row; " +
+    "rows = [dict(r) for r in conn.execute(sys.argv[2]).fetchall()]; " +
+    "conn.close(); " +
+    "print(json.dumps(rows, default=str))";
+
+  for (const cand of pyCandidates) {
+    const res = await runQuickCommand(
+      cand.bin,
+      [...cand.prefix, "-c", script, dbPath, sql],
+      timeoutMs
+    );
+    if (res.exitCode === 0 && res.stdout.trim()) {
+      try {
+        const parsed = JSON.parse(res.stdout.trim());
+        return Array.isArray(parsed) ? (parsed as T[]) : [];
+      } catch {
+        return [];
+      }
+    }
+  }
+  return [];
 }
 
 export interface StreamProcessOptions {
@@ -232,6 +313,8 @@ export function spawnLineStream(
     const child = spawn(opts.executable, opts.args, {
       cwd: opts.cwd,
       env,
+      shell: needsWindowsShell(opts.executable),
+      windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"],
     });
 

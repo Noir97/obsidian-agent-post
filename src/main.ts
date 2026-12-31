@@ -21,6 +21,7 @@ import {
   VaultFileStat,
 } from "./types";
 import { AgentPostSettingTab } from "./settings";
+import { setUiLocalePreference, t } from "./i18n";
 import { ContactsRegistry } from "./registry/contacts";
 import { ReceiptStore } from "./registry/receipts";
 import {
@@ -195,6 +196,7 @@ export default class AgentPostPlugin extends Plugin {
 
   async onload(): Promise<void> {
     await this.loadPluginData();
+    setUiLocalePreference(this.settings.uiLanguage || "auto");
     this.deviceConfig = loadLocalDeviceConfig({
       codexPath: this.settings.codexPath,
       agyPath: this.settings.agyPath,
@@ -321,7 +323,7 @@ export default class AgentPostPlugin extends Plugin {
     this.statusBarEl.onClickEvent(() => void this.openInbox());
     this.refreshStatusBar();
 
-    this.addRibbonIcon("mail", "Agent Post：新建或绑定 Agent", () => {
+    this.addRibbonIcon("mail", t("ribbon.launcher"), () => {
       this.openQuickLauncher();
     });
 
@@ -434,7 +436,7 @@ export default class AgentPostPlugin extends Plugin {
           if (contact) {
             menu.addItem((item) =>
               item
-                .setTitle(`重命名 Agent (@${contact.handle})`)
+                .setTitle(t("menu.renameAgent", { handle: contact.handle }))
                 .setIcon("pencil")
                 .onClick(() => this.openRenameAgentModal(file, contact.handle))
             );
@@ -444,7 +446,7 @@ export default class AgentPostPlugin extends Plugin {
           if (fm?.type === "agent-room") {
             menu.addItem((item) =>
               item
-                .setTitle("管理讨论室成员 (+拉人)")
+                .setTitle(t("menu.manageRoom"))
                 .setIcon("users")
                 .onClick(() => void this.openManageRoomParticipantsModal(file.path))
             );
@@ -462,20 +464,20 @@ export default class AgentPostPlugin extends Plugin {
           if (isAgentDoc) {
             menu.addItem((item) =>
               item
-                .setTitle("引用到本会话草稿 (## @me)")
+                .setTitle(t("menu.quoteSelection"))
                 .setIcon("quote-glyph")
                 .onClick(() => void this.quoteSelectionToCurrentThread(editor, file))
             );
             menu.addItem((item) =>
               item
-                .setTitle("转发选中内容给其他 @Agent...")
+                .setTitle(t("menu.forwardSelection"))
                 .setIcon("send")
                 .onClick(() => this.openSendSelectionToAgent(editor, file))
             );
           } else {
             menu.addItem((item) =>
               item
-                .setTitle("投递选中内容给 @Agent...")
+                .setTitle(t("menu.deliverSelection"))
                 .setIcon("send")
                 .onClick(() => this.openSendSelectionToAgent(editor, file))
             );
@@ -535,6 +537,7 @@ export default class AgentPostPlugin extends Plugin {
     for (const run of this.relay.getActiveRuns()) {
       run.abortController.abort();
     }
+    this.agyAdapter?.dispose();
   }
 
   private getAdapter(provider: ProviderId) {
@@ -626,7 +629,7 @@ export default class AgentPostPlugin extends Plugin {
     this.fileExplorerBadges?.scheduleRefresh();
     if (!this.statusBarEl) return;
     if (this.settings.paused) {
-      this.statusBarEl.setText("⏸ Agent Post 已暂停");
+      this.statusBarEl.setText(t("status.paused"));
       return;
     }
     const counts = this.contacts.getStatusCounts();
@@ -635,13 +638,13 @@ export default class AgentPostPlugin extends Plugin {
     for (const r of this.syncEngine.getAllExternalRuns()) runningFiles.add(r.filePath);
     const activeRuns = runningFiles.size;
     const parts: string[] = [];
-    if (this.deviceConfig?.role === "client") parts.push("🖥 仅客户端");
-    if (counts.unread > 0) parts.push(`📬 ${counts.unread} 未读`);
-    if (counts.waiting > 0) parts.push(`🚦 ${counts.waiting} 待放行`);
-    if (activeRuns > 0) parts.push(`⏳ ${activeRuns} 运行中`);
-    if (counts.error > 0) parts.push(`⚠️ ${counts.error} 异常`);
+    if (this.deviceConfig?.role === "client") parts.push(t("status.clientOnly"));
+    if (counts.unread > 0) parts.push(t("status.unread", { n: counts.unread }));
+    if (counts.waiting > 0) parts.push(t("status.waiting", { n: counts.waiting }));
+    if (activeRuns > 0) parts.push(t("status.running", { n: activeRuns }));
+    if (counts.error > 0) parts.push(t("status.error", { n: counts.error }));
     const conflicts = this.contacts.getConflicts().length;
-    if (conflicts > 0) parts.push(`❗ ${conflicts} 重名`);
+    if (conflicts > 0) parts.push(t("status.conflict", { n: conflicts }));
 
     this.statusBarEl.setText(
       parts.length > 0 ? parts.join(" · ") : "📬 Agent Post"

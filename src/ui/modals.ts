@@ -13,6 +13,7 @@ import {
   RelayMode,
   SyncMode,
 } from "../types";
+import { t } from "../i18n";
 import { normalizeHandle, validateHandle } from "../protocol/markdown";
 
 export interface NewAgentModalResult {
@@ -46,19 +47,19 @@ export class NewNamedAgentModal extends Modal {
   onOpen(): void {
     const { contentEl } = this;
     contentEl.empty();
-    contentEl.createEl("h2", { text: "新建命名 Agent 会话" });
+    contentEl.createEl("h2", { text: t("modal.newAgentHeading") });
 
     new Setting(contentEl)
-      .setName("Agent 名称 (@handle)")
-      .setDesc("起一个方便 @ 的名字，例如 认知导师、架构师、投资官")
-      .addText((t) =>
-        t.setPlaceholder("架构师").onChange((v) => {
+      .setName(t("modal.handleName"))
+      .setDesc(t("modal.handleDesc"))
+      .addText((tInput) =>
+        tInput.setPlaceholder("Architect").onChange((v) => {
           this.handle = normalizeHandle(v);
         })
       );
 
     new Setting(contentEl)
-      .setName("所属平台")
+      .setName(t("modal.provider"))
       .addDropdown((d) =>
         d
           .addOption("codex", "Codex")
@@ -73,8 +74,8 @@ export class NewNamedAgentModal extends Modal {
 
     if (this.hostOptions.length > 0) {
       new Setting(contentEl)
-        .setName("归属执行主机")
-        .setDesc("多机同步 Vault 时，仅归属主机负责运行该会话（避免重复抢单）")
+        .setName(t("modal.host"))
+        .setDesc(t("modal.hostDesc"))
         .addDropdown((d) => {
           for (const h of this.hostOptions) {
             d.addOption(h.hostId, `${h.hostName} (${h.platform})`);
@@ -89,25 +90,25 @@ export class NewNamedAgentModal extends Modal {
     }
 
     new Setting(contentEl)
-      .setName("角色简介（选填）")
-      .setDesc("会出现在 @ 自动补全和跨 Agent 通讯录信封中")
-      .addText((t) =>
-        t.setPlaceholder("负责系统架构与技术评审").onChange((v) => {
+      .setName(t("modal.roleDesc"))
+      .setDesc(t("modal.roleDescHint"))
+      .addText((tInput) =>
+        tInput.setPlaceholder("Architecture & code review").onChange((v) => {
           this.description = v.trim();
         })
       );
 
     new Setting(contentEl)
-      .setName("别名（选填，逗号分隔）")
-      .addText((t) =>
-        t.setPlaceholder("arch, 架构").onChange((v) => {
+      .setName(t("modal.aliases"))
+      .addText((tInput) =>
+        tInput.setPlaceholder("arch, lead").onChange((v) => {
           this.aliasesRaw = v;
         })
       );
 
     new Setting(contentEl).addButton((b) =>
       b
-        .setButtonText("创建 Append-Only 会话")
+        .setButtonText(t("modal.createBtn"))
         .setCta()
         .onClick(async () => {
           const check = validateHandle(this.handle);
@@ -443,18 +444,18 @@ export class QuickCreateOrBindModal extends Modal {
   onOpen(): void {
     const { contentEl } = this;
     contentEl.empty();
-    contentEl.createEl("h2", { text: "新建或绑定 Agent" });
+    contentEl.createEl("h2", { text: t("modal.quickTitle") });
     contentEl.createEl("p", {
-      text: "选择要加入 Agent 通讯录的会话类型：",
+      text: t("modal.quickDesc"),
       cls: "setting-item-description",
     });
 
     new Setting(contentEl)
-      .setName("绑定单条外部会话（Codex / AGY / Claude / WorkBuddy）")
-      .setDesc("搜索并挑一条本机已有对话，起个 @名字 即可在全库随时 @ 它")
+      .setName(t("modal.bindOneTitle"))
+      .setDesc(t("modal.bindOneDesc"))
       .addButton((b) =>
         b
-          .setButtonText("去选择会话")
+          .setButtonText(t("modal.bindOneBtn"))
           .setCta()
           .onClick(() => {
             this.decided = true;
@@ -464,10 +465,10 @@ export class QuickCreateOrBindModal extends Modal {
       );
 
     new Setting(contentEl)
-      .setName("批量导入外部会话（自选 / 最近活跃）")
-      .setDesc("一键勾选近 24h 活跃、最近 N 条或手动多选，批量生成命名 Agent 档案")
+      .setName(t("modal.batchTitle"))
+      .setDesc(t("modal.batchDesc"))
       .addButton((b) =>
-        b.setButtonText("批量导入").onClick(() => {
+        b.setButtonText(t("modal.batchBtn")).onClick(() => {
           this.decided = true;
           this.close();
           this.onChoose("batch-import");
@@ -475,10 +476,10 @@ export class QuickCreateOrBindModal extends Modal {
       );
 
     new Setting(contentEl)
-      .setName("新建空白命名 Agent 会话")
-      .setDesc("创建一篇新的 Append-Only Markdown 对话档案，首轮发送自动建线程")
+      .setName(t("modal.newThreadTitle"))
+      .setDesc(t("modal.newThreadDesc"))
       .addButton((b) =>
-        b.setButtonText("新建会话").onClick(() => {
+        b.setButtonText(t("modal.newThreadBtn")).onClick(() => {
           this.decided = true;
           this.close();
           this.onChoose("new-thread");
@@ -486,10 +487,10 @@ export class QuickCreateOrBindModal extends Modal {
       );
 
     new Setting(contentEl)
-      .setName("新建多 Agent 共享讨论室 (Room)")
-      .setDesc("邀请多位命名 Agent 在同一篇 Markdown 里协作或跨平台接力")
+      .setName(t("modal.newRoomTitle"))
+      .setDesc(t("modal.newRoomDesc"))
       .addButton((b) =>
-        b.setButtonText("新建讨论室").onClick(() => {
+        b.setButtonText(t("modal.newRoomBtn")).onClick(() => {
           this.decided = true;
           this.close();
           this.onChoose("new-room");
@@ -811,23 +812,25 @@ export class RenameAgentModal extends Modal {
   onOpen(): void {
     const { contentEl } = this;
     contentEl.empty();
-    contentEl.createEl("h2", { text: `重命名 Agent (@${this.currentHandle})` });
+    contentEl.createEl("h2", {
+      text: t("modal.renameTitle", { handle: this.currentHandle }),
+    });
     contentEl.createEl("p", {
-      text: "将同步更新文件名、Frontmatter handle、文末发送复选框以及全库所有双链/嵌入引用。",
+      text: t("modal.renameDesc"),
       cls: "setting-item-description",
     });
 
     let submitFn!: () => Promise<void>;
 
     new Setting(contentEl)
-      .setName("新名称 (@handle)")
-      .addText((t) => {
-        t.setValue(this.currentHandle).onChange((v) => {
+      .setName(t("modal.renameField"))
+      .addText((tInput) => {
+        tInput.setValue(this.currentHandle).onChange((v) => {
           this.nextHandle = normalizeHandle(v);
         });
-        t.inputEl.focus();
-        t.inputEl.select();
-        t.inputEl.addEventListener("keydown", (e) => {
+        tInput.inputEl.focus();
+        tInput.inputEl.select();
+        tInput.inputEl.addEventListener("keydown", (e) => {
           if (e.key === "Enter") {
             e.preventDefault();
             void submitFn();
@@ -838,7 +841,7 @@ export class RenameAgentModal extends Modal {
     submitFn = async () => {
       const check = validateHandle(this.nextHandle);
       if (!check.ok) {
-        new Notice(check.error ?? "请输入有效的 @handle 名称");
+        new Notice(check.error ?? "Invalid @handle");
         return;
       }
       if (check.normalized === this.currentHandle) {
@@ -851,7 +854,7 @@ export class RenameAgentModal extends Modal {
 
     new Setting(contentEl).addButton((b) =>
       b
-        .setButtonText("确认重命名")
+        .setButtonText(t("modal.renameBtn"))
         .setCta()
         .onClick(() => void submitFn())
     );
@@ -881,9 +884,11 @@ export class ManageRoomParticipantsModal extends Modal {
   onOpen(): void {
     const { contentEl } = this;
     contentEl.empty();
-    contentEl.createEl("h2", { text: `管理讨论室成员 · ${this.roomTitle}` });
+    contentEl.createEl("h2", {
+      text: t("modal.manageRoomTitle", { title: this.roomTitle }),
+    });
     contentEl.createEl("p", {
-      text: "勾选要拉入讨论室的 Agent（取消勾选即可移出），保存后会同步更新 participants、relay_allow 和底部发送目标。",
+      text: t("modal.manageRoomDesc"),
       cls: "setting-item-description",
     });
 
@@ -948,17 +953,17 @@ export class ManageRoomParticipantsModal extends Modal {
     }
 
     new Setting(contentEl)
-      .setName("启用有界自动接力 (auto-bounded)")
-      .setDesc("开启后允许受邀成员在 max_hops 内自动互相接力，无需每轮手动点勾放行")
-      .addToggle((t) =>
-        t.setValue(this.autoBounded).onChange((v) => {
+      .setName(t("modal.autoRelay"))
+      .setDesc(t("modal.autoRelayDesc"))
+      .addToggle((tToggle) =>
+        tToggle.setValue(this.autoBounded).onChange((v) => {
           this.autoBounded = v;
         })
       );
 
     new Setting(contentEl).addButton((b) =>
       b
-        .setButtonText("保存成员设置")
+        .setButtonText(t("modal.saveMembersBtn"))
         .setCta()
         .onClick(async () => {
           const list = Array.from(this.selected);

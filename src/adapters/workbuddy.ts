@@ -15,6 +15,7 @@ import {
 import {
   buildAugmentedPath,
   hydrateLoginShellPath,
+  needsWindowsShell,
   querySqliteJson,
   resolveExecutable,
   runQuickCommand,
@@ -109,14 +110,40 @@ export class WorkBuddyAdapter implements AgentAdapter {
       };
     }
 
-    // Auto-detect WorkBuddy.app bundled CodeBuddy CLI (macOS)
-    const appCandidates = [
-      "/Applications/WorkBuddy.app/Contents/Resources/app.asar.unpacked/cli/bin/codebuddy",
-      path.join(
-        os.homedir(),
-        "Applications/WorkBuddy.app/Contents/Resources/app.asar.unpacked/cli/bin/codebuddy"
-      ),
-    ];
+    // Auto-detect WorkBuddy.app / Windows WorkBuddy bundled CodeBuddy CLI
+    const localAppData =
+      process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+    const programFiles = process.env.ProgramFiles || "C:\\Program Files";
+    const appCandidates =
+      process.platform === "win32"
+        ? [
+            path.join(
+              localAppData,
+              "Programs",
+              "WorkBuddy",
+              "resources",
+              "app.asar.unpacked",
+              "cli",
+              "bin",
+              "codebuddy"
+            ),
+            path.join(
+              programFiles,
+              "WorkBuddy",
+              "resources",
+              "app.asar.unpacked",
+              "cli",
+              "bin",
+              "codebuddy"
+            ),
+          ]
+        : [
+            "/Applications/WorkBuddy.app/Contents/Resources/app.asar.unpacked/cli/bin/codebuddy",
+            path.join(
+              os.homedir(),
+              "Applications/WorkBuddy.app/Contents/Resources/app.asar.unpacked/cli/bin/codebuddy"
+            ),
+          ];
     for (const cliPath of appCandidates) {
       if (fs.existsSync(cliPath)) {
         const nodeBin = this.resolveBundledNode();
@@ -148,8 +175,16 @@ export class WorkBuddyAdapter implements AgentAdapter {
           .sort()
           .reverse();
         for (const v of entries) {
-          const candidate = path.join(versionsDir, v, "bin", "node");
-          if (fs.existsSync(candidate)) return candidate;
+          const candidates =
+            process.platform === "win32"
+              ? [
+                  path.join(versionsDir, v, "node.exe"),
+                  path.join(versionsDir, v, "bin", "node.exe"),
+                ]
+              : [path.join(versionsDir, v, "bin", "node")];
+          for (const candidate of candidates) {
+            if (fs.existsSync(candidate)) return candidate;
+          }
         }
       } catch {
         // fall back to PATH node
@@ -591,6 +626,8 @@ export class WorkBuddyAdapter implements AgentAdapter {
       const child = spawn(opts.command, opts.args, {
         cwd: opts.cwd,
         env: opts.env,
+        shell: needsWindowsShell(opts.command),
+        windowsHide: true,
         stdio: ["pipe", "pipe", "pipe"],
       });
       opts.onChild(child);

@@ -15,6 +15,7 @@ import {
 import {
   buildAugmentedPath,
   hydrateLoginShellPath,
+  needsWindowsShell,
   resolveExecutable,
   runQuickCommand,
 } from "./base";
@@ -53,8 +54,20 @@ export class ClaudeAdapter implements AgentAdapter {
   private resolveBin(): string | null {
     const resolved = resolveExecutable("claude", this.getExecutableOverride());
     if (resolved) return resolved;
-    const localBin = path.join(os.homedir(), ".local", "bin", "claude");
-    if (fs.existsSync(localBin)) return localBin;
+    const candidates =
+      process.platform === "win32"
+        ? [
+            path.join(os.homedir(), ".local", "bin", "claude.exe"),
+            path.join(
+              process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming"),
+              "npm",
+              "claude.cmd"
+            ),
+          ]
+        : [path.join(os.homedir(), ".local", "bin", "claude")];
+    for (const c of candidates) {
+      if (fs.existsSync(c)) return c;
+    }
     return null;
   }
 
@@ -456,6 +469,8 @@ export class ClaudeAdapter implements AgentAdapter {
       const child = spawn(opts.bin, opts.args, {
         cwd: opts.cwd,
         env: opts.env,
+        shell: needsWindowsShell(opts.bin),
+        windowsHide: true,
         stdio: ["pipe", "pipe", "pipe"],
       });
       opts.onChild(child);

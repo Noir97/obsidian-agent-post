@@ -15,6 +15,7 @@ import {
 import {
   buildAugmentedPath,
   hydrateLoginShellPath,
+  needsWindowsShell,
   querySqliteJson,
   resolveExecutable,
   runQuickCommand,
@@ -290,6 +291,8 @@ export class CodexAdapter implements AgentAdapter {
     const child = spawn(bin, ["app-server", "--stdio"], {
       cwd: request.cwd,
       env,
+      shell: needsWindowsShell(bin),
+      windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"],
     });
 

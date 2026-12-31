@@ -17,6 +17,8 @@ export type AgyAppSource = "cli" | "desktop-app";
 
 export type ToolPermissionMode = "read-only" | "workspace-read" | "full";
 
+export type LocalePreference = "auto" | "zh" | "en";
+
 export type DeviceRole = "runner" | "client";
 
 export interface KnownHostRecord {
@@ -224,6 +226,7 @@ export interface AgentAdapter {
   detectExternalRun?(threadId: string): Promise<ExternalRunInfo | null>;
   hasLocalThread?(threadId: string): Promise<boolean>;
   sendTurn(request: SendTurnRequest): Promise<SendTurnResult>;
+  dispose?(): void;
 }
 
 export interface ReceiptRecord {
@@ -263,6 +266,7 @@ export interface AgentPostSettings {
   paused: boolean;
   defaultAutoRelayMaxHops: number;
   pinRootFolderTop: boolean;
+  uiLanguage: LocalePreference;
   defaultHostId: string;
   knownHosts: Record<string, KnownHostRecord>;
 }
@@ -294,6 +298,7 @@ export const DEFAULT_SETTINGS: AgentPostSettings = {
   paused: false,
   defaultAutoRelayMaxHops: 4,
   pinRootFolderTop: true,
+  uiLanguage: "auto",
   defaultHostId: "",
   knownHosts: {},
 };

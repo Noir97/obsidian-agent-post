@@ -139,7 +139,7 @@ describe("End-to-End Relay & Cross-Agent Workflows", () => {
     const contacts = new ContactsRegistry();
     await contacts.rebuildFromVault(vault);
     const receipts = new ReceiptStore();
-    const codex = new MockAdapter("codex", () => "LATE 在 PaiWork 灰度里的含义是……");
+    const codex = new MockAdapter("codex", () => "LATE 在灰度实验里的含义是……");
     const agy = new MockAdapter("agy", () => "AGY reply");
     const relay = new RelayEngine(
       vault,
@@ -156,7 +156,7 @@ describe("End-to-End Relay & Cross-Agent Workflows", () => {
     expect(codex.calls[0].prompt).toContain("局部平均处理效应核心定义");
 
     const updated = await vault.read(threadPath);
-    expect(updated).toContain("LATE 在 PaiWork 灰度里的含义是……");
+    expect(updated).toContain("LATE 在灰度实验里的含义是……");
     expect(updated).toContain("- [ ] 发送给 @认知导师");
     // Not active file -> marked unread & pushed to Inbox
     expect(splitFrontmatter(updated).data.status).toBe("unread");
@@ -477,8 +477,8 @@ status: idle
       origin: "external",
       appSource: "desktop-app",
       initialHistory: [
-        { id: "agy_step_0", role: "user", text: "之前在桌面端聊过 PaiWork V5" },
-        { id: "agy_step_1", role: "assistant", text: "记住了 PaiWork V5 架构细节。" },
+        { id: "agy_step_0", role: "user", text: "之前在桌面端聊过 Project Atlas V5" },
+        { id: "agy_step_1", role: "assistant", text: "记住了 Project Atlas V5 架构细节。" },
       ],
     })
       .replace("## @me\n\n\n", "## @me\n\n继续在 Obsidian 里追问 V5！\n\n")
@@ -503,7 +503,7 @@ status: idle
     expect(await relay.processFile(agyPath)).toBe(1);
     // Must start a fresh CLI conversation with forkSeedContext rather than passing desktop-app ID
     expect(agy.calls[0].threadId).toBeUndefined();
-    expect(agy.calls[0].prompt).toContain("记住了 PaiWork V5 架构细节");
+    expect(agy.calls[0].prompt).toContain("记住了 Project Atlas V5 架构细节");
 
     const fm = splitFrontmatter(await vault.read(agyPath)).data;
     expect(fm.thread_id).toBe("cli_forked_888");
