@@ -291,6 +291,7 @@ export class CodexAdapter implements AgentAdapter {
     let stdoutBuf = "";
     let stderrBuf = "";
     let activeThreadId = request.threadId ?? "";
+    let forkedFromThreadId: string | undefined;
     let activeTurnId = "";
     let finished = false;
     let finalReply = "";
@@ -635,15 +636,45 @@ export class CodexAdapter implements AgentAdapter {
       }
 
       if (request.threadId) {
-        const resumed = await callRpc(
-          "thread/resume",
-          { ...threadParams, threadId: request.threadId },
-          30_000
-        );
-        const threadObj = resumed.thread as Record<string, unknown> | undefined;
-        activeThreadId =
-          (typeof threadObj?.id === "string" && threadObj.id) ||
-          request.threadId;
+        try {
+          const resumed = await callRpc(
+            "thread/resume",
+            { ...threadParams, threadId: request.threadId },
+            30_000
+          );
+          const threadObj = resumed.thread as Record<string, unknown> | undefined;
+          activeThreadId =
+            (typeof threadObj?.id === "string" && threadObj.id) ||
+            request.threadId;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          // When Codex Desktop App holds an active writer lock on an open thread
+          // (`~/.codex/thread-writer-locks/<id>.lock`), seamlessly fork a full-history
+          // Obsidian-owned copy via native `thread/fork` instead of failing.
+          if (/already has an active writer/i.test(msg)) {
+            request.onProgress?.({
+              stage: "starting",
+              message: "原会话正被 Codex 桌面端占用，正在无损分叉继续...",
+            });
+            const forked = await callRpc(
+              "thread/fork",
+              { ...threadParams, threadId: request.threadId },
+              30_000
+            );
+            const forkedObj = forked.thread as
+              | Record<string, unknown>
+              | undefined;
+            if (typeof forkedObj?.id !== "string" || !forkedObj.id) {
+              throw new Error(
+                `原会话正被 Codex 桌面端占用，自动分叉失败：未返回新 thread.id`
+              );
+            }
+            activeThreadId = forkedObj.id;
+            forkedFromThreadId = request.threadId;
+          } else {
+            throw err;
+          }
+        }
       } else {
         const created = await callRpc("thread/start", threadParams, 30_000);
         const threadObj = created.thread as Record<string, unknown> | undefined;
@@ -725,6 +756,7 @@ export class CodexAdapter implements AgentAdapter {
         turnId: lastTurnId ?? (activeTurnId || undefined),
         durationMs: Date.now() - startedAt,
         toolsUsed,
+        forkedFrom: forkedFromThreadId,
       };
     } finally {
       finished = true;

@@ -326,7 +326,9 @@ export function appendAssistantTurn(
     fmPatch.thread_id = opts.newThreadId;
   } else if (opts.newThreadId && opts.forkedFrom) {
     fmPatch.thread_id = opts.newThreadId;
-    fmPatch.app_source = "cli";
+    if (opts.provider === "agy") {
+      fmPatch.app_source = "cli";
+    }
     fmPatch.forked_from = opts.forkedFrom;
   }
   if (opts.turnId) {
@@ -458,7 +460,9 @@ export function appendTurnPair(
     fmPatch.thread_id = opts.newThreadId;
   } else if (opts.newThreadId && opts.forkedFrom) {
     fmPatch.thread_id = opts.newThreadId;
-    fmPatch.app_source = "cli";
+    if (opts.provider === "agy") {
+      fmPatch.app_source = "cli";
+    }
     fmPatch.forked_from = opts.forkedFrom;
   }
   if (opts.turnId) {
