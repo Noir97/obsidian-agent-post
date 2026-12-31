@@ -114,10 +114,12 @@ export class AgyAdapter implements AgentAdapter {
     if (!fs.existsSync(dbPath)) return [];
 
     const safeLimit = Math.max(1, Math.min(300, limit));
-    // Antigravity CLI DB also has `non_top_level` for background/child sessions; Desktop App DB uses nesting_depth & killed
+    // Filter out sub-agents / workflow workers across both DB schemas:
+    // - Desktop App DB can have sub-agents with agent_name ('self'/'research'/'browser') even when nesting_depth = 0
+    // - CLI DB additionally tracks non_top_level and spawner_conversation_id
     const extraFilter =
       appSource === "cli"
-        ? "AND COALESCE(non_top_level, 0) = 0"
+        ? "AND COALESCE(non_top_level, 0) = 0 AND COALESCE(spawner_conversation_id, '') = ''"
         : "";
     const rows = await querySqliteJson<AgySummaryRow>(
       dbPath,
@@ -126,6 +128,7 @@ export class AgyAdapter implements AgentAdapter {
        WHERE COALESCE(parent_conversation_id, '') = ''
          AND COALESCE(nesting_depth, 0) = 0
          AND COALESCE(killed, 0) = 0
+         AND COALESCE(agent_name, '') = ''
          ${extraFilter}
          AND TRIM(COALESCE(title, '') || COALESCE(preview, '')) != ''
        ORDER BY last_modified_time DESC
