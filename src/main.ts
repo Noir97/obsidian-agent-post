@@ -211,6 +211,19 @@ export default class AgentPostPlugin extends Plugin {
         },
         onNotice: (msg) => new Notice(msg, 6000),
         onRegistryUpdated: () => this.refreshStatusBar(),
+        onDocumentCommitted: (fp, reason) => {
+          const active = this.app.workspace.getActiveFile();
+          if (active?.path === fp) {
+            // Keep viewport pinned to the bottom draft zone after vault.process writes
+            // (prevents Obsidian from snapping scrollTop back to line 1 on error/reply updates).
+            window.setTimeout(() => {
+              this.scrollActiveAgentDocToBottom(fp, reason !== "reply");
+            }, 60);
+            window.setTimeout(() => {
+              this.scrollActiveAgentDocToBottom(fp, false);
+            }, 190);
+          }
+        },
       }
     );
 
@@ -909,6 +922,54 @@ export default class AgentPostPlugin extends Plugin {
         const n = this.relay.cancelAllRunsForFile(file.path);
         new Notice(n > 0 ? "已发送中止信号" : "当前文档没有正在执行的 Agent 任务");
       },
+    });
+  }
+
+  private scrollActiveAgentDocToBottom(
+    filePath: string,
+    moveCursorToDraft: boolean
+  ): void {
+    const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+    if (!view || view.file?.path !== filePath) return;
+    if (view.getMode() === "preview") return;
+
+    const editor = view.editor;
+    const lastLine = editor.lastLine();
+    const docText = editor.getValue();
+    const draft = findDraftZone(docText);
+
+    if (moveCursorToDraft && draft) {
+      const cursorLine =
+        draft.headingLine + 2 < draft.gateLine
+          ? draft.headingLine + 2
+          : Math.min(lastLine, draft.headingLine + 1);
+      editor.setCursor({
+        line: cursorLine,
+        ch: editor.getLine(cursorLine).length,
+      });
+    }
+
+    const cm = (editor as unknown as { cm?: EditorView }).cm;
+    if (!cm?.scrollDOM) return;
+
+    const anchorLine = draft ? Math.max(draft.gateLine, lastLine) : lastLine;
+    const cmLine = cm.state.doc.line(Math.min(cm.state.doc.lines, anchorLine + 1));
+    cm.dispatch({
+      effects: EditorView.scrollIntoView(cmLine.to, { y: "end", yMargin: 48 }),
+    });
+    window.requestAnimationFrame(() => {
+      const scroller = cm.scrollDOM;
+      const bar =
+        scroller.querySelector<HTMLElement>(".ap-inline-bar-host") ??
+        scroller.querySelector<HTMLElement>(".ap-inline-bar");
+      const barRect = bar?.getBoundingClientRect();
+      const scrollerRect = scroller.getBoundingClientRect();
+      if (barRect && barRect.height > 0 && scrollerRect.height > 0) {
+        const delta = barRect.bottom - (scrollerRect.bottom - 24);
+        if (Math.abs(delta) > 2) {
+          scroller.scrollTop = Math.max(0, scroller.scrollTop + delta);
+        }
+      }
     });
   }
 

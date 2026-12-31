@@ -291,7 +291,6 @@ export class CodexAdapter implements AgentAdapter {
     let stdoutBuf = "";
     let stderrBuf = "";
     let activeThreadId = request.threadId ?? "";
-    let forkedFromThreadId: string | undefined;
     let activeTurnId = "";
     let finished = false;
     let finalReply = "";
@@ -649,31 +648,15 @@ export class CodexAdapter implements AgentAdapter {
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           // When Codex Desktop App holds an active writer lock on an open thread
-          // (`~/.codex/thread-writer-locks/<id>.lock`), seamlessly fork a full-history
-          // Obsidian-owned copy via native `thread/fork` instead of failing.
+          // (`~/.codex/thread-writer-locks/<id>.lock`), deliver seamlessly into the SAME
+          // thread via official `codex queue --thread <id>` + rollout.jsonl tailing
+          // (no forking, keeping Codex Desktop App and Obsidian 100% unified on one thread).
           if (/already has an active writer/i.test(msg)) {
-            request.onProgress?.({
-              stage: "starting",
-              message: "原会话正被 Codex 桌面端占用，正在无损分叉继续...",
-            });
-            const forked = await callRpc(
-              "thread/fork",
-              { ...threadParams, threadId: request.threadId },
-              30_000
-            );
-            const forkedObj = forked.thread as
-              | Record<string, unknown>
-              | undefined;
-            if (typeof forkedObj?.id !== "string" || !forkedObj.id) {
-              throw new Error(
-                `原会话正被 Codex 桌面端占用，自动分叉失败：未返回新 thread.id`
-              );
-            }
-            activeThreadId = forkedObj.id;
-            forkedFromThreadId = request.threadId;
-          } else {
-            throw err;
+            finished = true;
+            cleanupChild();
+            return await this.sendTurnViaQueue(bin, request, startedAt);
           }
+          throw err;
         }
       } else {
         const created = await callRpc("thread/start", threadParams, 30_000);
@@ -756,11 +739,211 @@ export class CodexAdapter implements AgentAdapter {
         turnId: lastTurnId ?? (activeTurnId || undefined),
         durationMs: Date.now() - startedAt,
         toolsUsed,
-        forkedFrom: forkedFromThreadId,
       };
     } finally {
       finished = true;
       cleanupChild();
+    }
+  }
+
+  /**
+   * Delivers a turn into a thread currently locked by Codex Desktop App (`already has an active writer`)
+   * using the official `codex queue --thread <id> --message <text>` command, then tails `rollout.jsonl`
+   * until Codex Desktop App executes our queued turn and emits `task_complete`.
+   */
+  private async sendTurnViaQueue(
+    bin: string,
+    request: SendTurnRequest,
+    startedAt: number
+  ): Promise<SendTurnResult> {
+    const threadId = request.threadId;
+    if (!threadId) {
+      throw new Error("缺少 Codex threadId，无法通过队列投递");
+    }
+
+    const rolloutPath = await this.resolveRolloutPath(threadId);
+    if (!rolloutPath || !fs.existsSync(rolloutPath)) {
+      throw new Error(
+        `原会话正被 Codex 桌面端占用，且未找到本地 rollout 日志，无法队列投递（${threadId}）`
+      );
+    }
+
+    let cursorOffset = fs.statSync(rolloutPath).size;
+    let partialBuf = "";
+    const queueMessage = formatQueueMessageWithImages(
+      request.prompt,
+      request.images
+    );
+
+    request.onProgress?.({
+      stage: "starting",
+      message: "原会话正由 Codex 桌面端持有，正在通过队列投递到原线程...",
+    });
+
+    const queueRes = await runQuickCommand(
+      bin,
+      ["queue", "--thread", threadId, "--message", queueMessage],
+      20_000
+    );
+    if (queueRes.exitCode !== 0) {
+      throw new Error(
+        `投递至 Codex 原线程队列失败：${queueRes.stderr.trim() || queueRes.stdout.trim()}`
+      );
+    }
+
+    request.onProgress?.({
+      stage: "thinking",
+      message: "已投递至 Codex 桌面端原线程，等待桌面端执行...",
+    });
+
+    let done = false;
+    request.onSteerReady?.({
+      mode: "native",
+      steer: async (steerText, steerImages) => {
+        if (done || request.signal?.aborted) {
+          return { mode: "native", accepted: false };
+        }
+        const steerMsg = formatQueueMessageWithImages(steerText, steerImages);
+        const res = await runQuickCommand(
+          bin,
+          ["queue", "--thread", threadId, "--message", steerMsg],
+          15_000
+        );
+        if (res.exitCode !== 0) {
+          throw new Error(res.stderr.trim() || "队列纠偏投递失败");
+        }
+        request.onProgress?.({
+          stage: "thinking",
+          message: "已追加至 Codex 桌面端原线程队列...",
+        });
+        return { mode: "native", accepted: true };
+      },
+    });
+
+    // Fingerprint to match OUR queued user message in rollout.jsonl (ignoring any prior in-flight turn)
+    const cleanExpected = stripEnvelopePrefix(queueMessage).trim();
+    const matchNeedle = (
+      cleanExpected.slice(0, 48) || queueMessage.trim().slice(-48)
+    ).trim();
+
+    let sawOurUserMsg = false;
+    let finalReply = "";
+    let fallbackReply = "";
+    const toolsUsed: string[] = [];
+    let lastActivityAt = Date.now();
+    const IDLE_TIMEOUT_MS = 600_000; // 10 min max idle between rollout writes
+
+    try {
+      while (true) {
+        if (request.signal?.aborted) {
+          throw new Error("已手动取消等待（桌面端原线程可能仍在后台继续）");
+        }
+        if (Date.now() - lastActivityAt > IDLE_TIMEOUT_MS) {
+          throw new Error(
+            "等待 Codex 桌面端执行超时（10 分钟无新事件，请检查 Codex 桌面端状态）"
+          );
+        }
+
+        await new Promise((r) => setTimeout(r, 700));
+
+        let st: fs.Stats;
+        try {
+          st = fs.statSync(rolloutPath);
+        } catch {
+          continue;
+        }
+        if (st.size <= cursorOffset) continue;
+
+        lastActivityAt = Date.now();
+        const deltaLen = st.size - cursorOffset;
+        const fd = fs.openSync(rolloutPath, "r");
+        let chunk = "";
+        try {
+          const buf = Buffer.alloc(deltaLen);
+          fs.readSync(fd, buf, 0, deltaLen, cursorOffset);
+          cursorOffset += deltaLen;
+          chunk = buf.toString("utf8");
+        } finally {
+          fs.closeSync(fd);
+        }
+
+        partialBuf += chunk;
+        const lines = partialBuf.split(/\r?\n/);
+        partialBuf = lines.pop() ?? "";
+
+        for (const raw of lines) {
+          const trimmed = raw.trim();
+          if (!trimmed || !trimmed.startsWith("{")) continue;
+          let obj: Record<string, unknown>;
+          try {
+            obj = JSON.parse(trimmed);
+          } catch {
+            continue;
+          }
+
+          const ev = parseCodexRolloutEvent(obj);
+          if (!ev) continue;
+
+          if (!sawOurUserMsg) {
+            if (
+              ev.kind === "user_message" &&
+              (!matchNeedle || ev.text.includes(matchNeedle))
+            ) {
+              sawOurUserMsg = true;
+              request.onProgress?.({
+                stage: "thinking",
+                message: "Codex 桌面端已接单，思考中...",
+              });
+            }
+            continue;
+          }
+
+          if (ev.kind === "tool_call") {
+            toolsUsed.push(ev.label);
+            request.onProgress?.({
+              stage: "tool",
+              message: `Codex 桌面端 · 第 ${toolsUsed.length} 步 · ${ev.label}`,
+              toolName: ev.label,
+            });
+          } else if (ev.kind === "reasoning") {
+            request.onProgress?.({
+              stage: "thinking",
+              message:
+                toolsUsed.length > 0
+                  ? `Codex 桌面端思考中（已完成 ${toolsUsed.length} 步）...`
+                  : "Codex 桌面端思考中...",
+            });
+          } else if (ev.kind === "assistant_message") {
+            fallbackReply = ev.text;
+            if (ev.phase === "final_answer" || !ev.phase) {
+              finalReply = ev.text;
+            }
+            request.onProgress?.({
+              stage: "streaming",
+              message: `Codex 桌面端正在输出（${ev.text.length} 字）...`,
+            });
+          } else if (ev.kind === "turn_aborted") {
+            throw new Error("Codex 桌面端已中止本轮执行");
+          } else if (ev.kind === "task_complete") {
+            const replyText = (finalReply || fallbackReply).trim();
+            if (!replyText) {
+              throw new Error("Codex 桌面端执行完成但未产生回复文本");
+            }
+            request.onProgress?.({
+              stage: "done",
+              message: "Codex 桌面端已完成回复",
+            });
+            return {
+              threadId,
+              replyText,
+              durationMs: Date.now() - startedAt,
+              toolsUsed,
+            };
+          }
+        }
+      }
+    } finally {
+      done = true;
     }
   }
 }
@@ -776,6 +959,78 @@ function buildCodexUserInput(
     }
   }
   return input;
+}
+
+function formatQueueMessageWithImages(
+  text: string,
+  images?: ImageAttachment[]
+): string {
+  const validImgs = (images ?? []).filter((img) => fs.existsSync(img.absPath));
+  if (validImgs.length === 0) return text;
+  const imgLines = validImgs
+    .map((img) => `- ${img.absPath}`)
+    .join("\n");
+  return `${text}\n\n[Attached local image paths]\n${imgLines}`;
+}
+
+export type ParsedCodexRolloutEvent =
+  | { kind: "user_message"; text: string }
+  | { kind: "assistant_message"; text: string; phase: string }
+  | { kind: "tool_call"; label: string }
+  | { kind: "reasoning" }
+  | { kind: "task_complete" }
+  | { kind: "turn_aborted" };
+
+export function parseCodexRolloutEvent(
+  obj: Record<string, unknown>
+): ParsedCodexRolloutEvent | null {
+  const type = String(obj.type ?? "");
+  const payload = (obj.payload as Record<string, unknown> | undefined) ?? {};
+  const pt = String(payload.type ?? "");
+
+  if (type === "event_msg") {
+    if (pt === "task_complete" || pt === "turn_complete") {
+      return { kind: "task_complete" };
+    }
+    if (pt === "turn_aborted") {
+      return { kind: "turn_aborted" };
+    }
+    return null;
+  }
+
+  if (type === "response_item") {
+    if (pt === "reasoning") return { kind: "reasoning" };
+    if (pt === "function_call" || pt === "custom_tool_call" || pt === "web_search_call") {
+      const label =
+        (typeof payload.name === "string" && payload.name) ||
+        (typeof payload.tool === "string" && payload.tool) ||
+        pt;
+      return { kind: "tool_call", label };
+    }
+    if (pt === "message") {
+      const role = String(payload.role ?? "");
+      const phase = String(payload.phase ?? "");
+      const content = Array.isArray(payload.content) ? payload.content : [];
+      const parts: string[] = [];
+      for (const item of content) {
+        if (!item || typeof item !== "object") continue;
+        const block = item as Record<string, unknown>;
+        if (
+          (block.type === "input_text" ||
+            block.type === "output_text" ||
+            block.type === "text") &&
+          typeof block.text === "string"
+        ) {
+          parts.push(block.text);
+        }
+      }
+      const text = parts.join("\n").trim();
+      if (!text) return null;
+      if (role === "user") return { kind: "user_message", text };
+      if (role === "assistant") return { kind: "assistant_message", text, phase };
+    }
+  }
+  return null;
 }
 
 function readFileTailUtf8(filePath: string, size: number, maxBytes: number): string {

@@ -60,6 +60,10 @@ export interface RelayEventHooks {
   onActiveRunsChange?: (runs: ActiveRunState[]) => void;
   onNotice?: (message: string) => void;
   onRegistryUpdated?: () => void;
+  onDocumentCommitted?: (
+    filePath: string,
+    reason: "user" | "steer" | "reply" | "error"
+  ) => void;
 }
 
 /**
@@ -216,6 +220,7 @@ export class RelayEngine {
             timestamp: ts,
           })
         );
+        this.hooks.onDocumentCommitted?.(filePath, "steer");
       }
 
       this.notifyActiveRuns();
@@ -417,6 +422,7 @@ export class RelayEngine {
         committedTurnSeq = res.turnSeq;
         return res.updatedMarkdown;
       });
+      this.hooks.onDocumentCommitted?.(sourcePath, "user");
     } else if (isSourceThread || isSourceRoom) {
       await this.vault.process(sourcePath, (doc) =>
         updateFrontmatter(doc, { status: "running", updated: formatTimestamp() })
@@ -673,6 +679,7 @@ export class RelayEngine {
             savedHeading = committed.assistantHeading;
             return committed.updatedMarkdown;
           });
+          this.hooks.onDocumentCommitted?.(sourcePath, "reply");
 
           if (destSpec) {
             await this.writeDestinationEmbed(
@@ -916,6 +923,7 @@ export class RelayEngine {
         }
         return next;
       });
+      this.hooks.onDocumentCommitted?.(sourcePath, "error");
       await this.pushInboxNotice({
         uid: hashReceipt("error", sourcePath, trigger.receiptKey),
         title: `执行失败 · ${lastError.slice(0, 32)}`,

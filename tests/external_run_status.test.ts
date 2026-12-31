@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { detectCodexRolloutRunningState } from "../src/adapters/codex";
+import {
+  detectCodexRolloutRunningState,
+  parseCodexRolloutEvent,
+} from "../src/adapters/codex";
 import { detectAgyTranscriptRunningState } from "../src/adapters/agy";
 
 describe("External running state detection", () => {
@@ -61,5 +64,41 @@ describe("External running state detection", () => {
       }),
     ].join("\n");
     expect(detectAgyTranscriptRunningState(idleTail, 1500)).toBeNull();
+  });
+
+  it("parses Codex rollout events accurately for queue-bridge reply tailing", () => {
+    expect(
+      parseCodexRolloutEvent({
+        type: "response_item",
+        payload: {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_text", text: "测试队列消息" }],
+        },
+      })
+    ).toEqual({ kind: "user_message", text: "测试队列消息" });
+
+    expect(
+      parseCodexRolloutEvent({
+        type: "response_item",
+        payload: {
+          type: "message",
+          role: "assistant",
+          phase: "final_answer",
+          content: [{ type: "output_text", text: "QUEUE_OK" }],
+        },
+      })
+    ).toEqual({
+      kind: "assistant_message",
+      text: "QUEUE_OK",
+      phase: "final_answer",
+    });
+
+    expect(
+      parseCodexRolloutEvent({
+        type: "event_msg",
+        payload: { type: "task_complete" },
+      })
+    ).toEqual({ kind: "task_complete" });
   });
 });
