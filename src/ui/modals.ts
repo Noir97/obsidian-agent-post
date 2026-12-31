@@ -1,0 +1,800 @@
+import {
+  App,
+  FuzzySuggestModal,
+  Modal,
+  Notice,
+  Setting,
+} from "obsidian";
+import {
+  AgentContact,
+  ExternalThreadSummary,
+  ProviderId,
+  SyncMode,
+} from "../types";
+import { normalizeHandle } from "../protocol/markdown";
+
+export interface NewAgentModalResult {
+  handle: string;
+  provider: ProviderId;
+  description: string;
+  aliases: string[];
+}
+
+export class NewNamedAgentModal extends Modal {
+  private handle = "";
+  private provider: ProviderId;
+  private description = "";
+  private aliasesRaw = "";
+
+  constructor(
+    app: App,
+    defaultProvider: ProviderId,
+    private onSubmit: (result: NewAgentModalResult) => Promise<void>
+  ) {
+    super(app);
+    this.provider = defaultProvider;
+  }
+
+  onOpen(): void {
+    const { contentEl } = this;
+    contentEl.empty();
+    contentEl.createEl("h2", { text: "新建命名 Agent 会话" });
+
+    new Setting(contentEl)
+      .setName("Agent 名称 (@handle)")
+      .setDesc("起一个方便 @ 的名字，例如 认知导师、架构师、投资官")
+      .addText((t) =>
+        t.setPlaceholder("架构师").onChange((v) => {
+          this.handle = normalizeHandle(v);
+        })
+      );
+
+    new Setting(contentEl)
+      .setName("所属平台")
+      .addDropdown((d) =>
+        d
+          .addOption("codex", "Codex")
+          .addOption("agy", "Antigravity (agy)")
+          .setValue(this.provider)
+          .onChange((v) => {
+            this.provider = v as ProviderId;
+          })
+      );
+
+    new Setting(contentEl)
+      .setName("角色简介（选填）")
+      .setDesc("会出现在 @ 自动补全和跨 Agent 通讯录信封中")
+      .addText((t) =>
+        t.setPlaceholder("负责系统架构与技术评审").onChange((v) => {
+          this.description = v.trim();
+        })
+      );
+
+    new Setting(contentEl)
+      .setName("别名（选填，逗号分隔）")
+      .addText((t) =>
+        t.setPlaceholder("arch, 架构").onChange((v) => {
+          this.aliasesRaw = v;
+        })
+      );
+
+    new Setting(contentEl).addButton((b) =>
+      b
+        .setButtonText("创建 Append-Only 会话")
+        .setCta()
+        .onClick(async () => {
+          if (!this.handle) {
+            new Notice("请填写一个有效的 @handle 名称");
+            return;
+          }
+          const aliases = this.aliasesRaw
+            .split(/[,，]/)
+            .map((s) => normalizeHandle(s))
+            .filter(Boolean);
+          this.close();
+          await this.onSubmit({
+            handle: this.handle,
+            provider: this.provider,
+            description: this.description,
+            aliases,
+          });
+        })
+    );
+  }
+}
+
+export class ExternalThreadPickerModal extends FuzzySuggestModal<ExternalThreadSummary> {
+  constructor(
+    app: App,
+    private threads: ExternalThreadSummary[],
+    private onChoose: (item: ExternalThreadSummary) => void
+  ) {
+    super(app);
+    this.setPlaceholder("搜索本机 Codex / Antigravity 会话并绑定为命名 Agent...");
+  }
+
+  getItems(): ExternalThreadSummary[] {
+    return this.threads;
+  }
+
+  getItemText(item: ExternalThreadSummary): string {
+    return `${item.provider} ${item.title} ${item.externalId}`;
+  }
+
+  renderSuggestion(
+    match: { item: ExternalThreadSummary },
+    el: HTMLElement
+  ): void {
+    const item = match.item;
+    el.addClass("ap-picker-item");
+    const top = el.createDiv({ cls: "ap-suggest-top" });
+    top.createSpan({
+      text: item.provider === "codex" ? "Codex" : item.appSource === "desktop-app" ? "AGY App" : "AGY CLI",
+      cls: `ap-badge ap-badge-${item.provider}`,
+    });
+    top.createSpan({ text: item.title, cls: "ap-picker-title" });
+    const dt = new Date(item.updatedAt).toLocaleString();
+    el.createDiv({
+      text: `${dt} · ${item.externalId.slice(0, 14)}…`,
+      cls: "ap-suggest-desc",
+    });
+  }
+
+  onChooseItem(item: ExternalThreadSummary): void {
+    this.onChoose(item);
+  }
+}
+
+export interface BindThreadOptions {
+  handle: string;
+  description: string;
+  aliases: string[];
+  syncMode: SyncMode;
+}
+
+export class BindThreadNameModal extends Modal {
+  private handle: string;
+  private description: string;
+  private aliasesRaw = "";
+  private syncMode: SyncMode = "recent";
+
+  constructor(
+    app: App,
+    private summary: ExternalThreadSummary,
+    private onConfirm: (opts: BindThreadOptions) => Promise<void>
+  ) {
+    super(app);
+    this.handle = suggestHandleFromTitle(summary.title);
+    this.description = summary.title.slice(0, 60);
+  }
+
+  onOpen(): void {
+    const { contentEl } = this;
+    contentEl.empty();
+    contentEl.createEl("h2", { text: "绑定外部会话为命名 Agent" });
+    contentEl.createEl("p", {
+      text: `来源：${this.summary.provider.toUpperCase()}${
+        this.summary.appSource === "desktop-app"
+          ? " (Desktop App — 首次追问将自动带上下文 Fork 至 agy CLI 续聊)"
+          : ""
+      } · ${this.summary.externalId}`,
+      cls: "setting-item-description",
+    });
+
+    new Setting(contentEl)
+      .setName("命名 (@handle)")
+      .setDesc("之后在任意笔记里直接 @这个名字 即可路由到该会话")
+      .addText((t) =>
+        t.setValue(this.handle).onChange((v) => {
+          this.handle = normalizeHandle(v);
+        })
+      );
+
+    new Setting(contentEl)
+      .setName("角色备注")
+      .addText((t) =>
+        t.setValue(this.description).onChange((v) => {
+          this.description = v.trim();
+        })
+      );
+
+    new Setting(contentEl)
+      .setName("别名（逗号分隔，选填）")
+      .addText((t) =>
+        t.setPlaceholder("例如 老师, zpd").onChange((v) => {
+          this.aliasesRaw = v;
+        })
+      );
+
+    new Setting(contentEl)
+      .setName("历史消息同步范围")
+      .addDropdown((d) =>
+        d
+          .addOption("recent", "导入最近 10 条历史消息（推荐）")
+          .addOption("append_from_now", "仅从现在起追加新消息（最清爽）")
+          .addOption("full", "导入最近 40 条完整历史")
+          .setValue(this.syncMode)
+          .onChange((v) => {
+            this.syncMode = v as SyncMode;
+          })
+      );
+
+    new Setting(contentEl).addButton((b) =>
+      b
+        .setButtonText("确认绑定并生成文档")
+        .setCta()
+        .onClick(async () => {
+          if (!this.handle) {
+            new Notice("请填写有效的 @handle");
+            return;
+          }
+          const aliases = this.aliasesRaw
+            .split(/[,，]/)
+            .map((s) => normalizeHandle(s))
+            .filter(Boolean);
+          this.close();
+          await this.onConfirm({
+            handle: this.handle,
+            description: this.description,
+            aliases,
+            syncMode: this.syncMode,
+          });
+        })
+    );
+  }
+}
+
+export class ContactPickerModal extends FuzzySuggestModal<AgentContact> {
+  constructor(
+    app: App,
+    private contacts: AgentContact[],
+    placeholder: string,
+    private onChoose: (contact: AgentContact) => void
+  ) {
+    super(app);
+    this.setPlaceholder(placeholder);
+  }
+
+  getItems(): AgentContact[] {
+    return this.contacts;
+  }
+
+  getItemText(item: AgentContact): string {
+    return `@${item.handle} ${item.aliases.join(" ")} ${item.description} ${item.provider}`;
+  }
+
+  renderSuggestion(match: { item: AgentContact }, el: HTMLElement): void {
+    const c = match.item;
+    const top = el.createDiv({ cls: "ap-suggest-top" });
+    top.createSpan({ text: `@${c.handle}`, cls: "ap-suggest-handle" });
+    top.createSpan({
+      text: c.provider === "codex" ? "Codex" : "AGY",
+      cls: `ap-badge ap-badge-${c.provider}`,
+    });
+    if (c.description) {
+      el.createDiv({ text: c.description, cls: "ap-suggest-desc" });
+    }
+  }
+
+  onChooseItem(item: AgentContact): void {
+    this.onChoose(item);
+  }
+}
+
+export class NewRoomModal extends Modal {
+  private title = "";
+  private selected = new Set<string>();
+  private autoBounded = false;
+
+  constructor(
+    app: App,
+    private contacts: AgentContact[],
+    private onSubmit: (opts: {
+      title: string;
+      participants: string[];
+      autoBounded: boolean;
+    }) => Promise<void>
+  ) {
+    super(app);
+  }
+
+  onOpen(): void {
+    const { contentEl } = this;
+    contentEl.empty();
+    contentEl.createEl("h2", { text: "新建多 Agent 共享讨论室 (Room)" });
+
+    new Setting(contentEl)
+      .setName("讨论室主题")
+      .addText((t) =>
+        t.setPlaceholder("例如：插件架构评审").onChange((v) => {
+          this.title = v.trim();
+        })
+      );
+
+    contentEl.createEl("h4", { text: "选择参与的命名 Agent" });
+    const named = this.contacts.filter((c) => !c.isBuiltin);
+    if (named.length === 0) {
+      contentEl.createEl("p", {
+        text: "尚无命名 Agent，将默认邀请 @codex 与 @agy。",
+        cls: "setting-item-description",
+      });
+    } else {
+      for (const c of named) {
+        new Setting(contentEl)
+          .setName(`@${c.handle} (${c.provider})`)
+          .setDesc(c.description || c.filePath)
+          .addToggle((t) =>
+            t.setValue(false).onChange((v) => {
+              if (v) this.selected.add(c.handle);
+              else this.selected.delete(c.handle);
+            })
+          );
+      }
+    }
+
+    new Setting(contentEl)
+      .setName("启用有界自动接力 (auto-bounded)")
+      .setDesc("默认关闭（人类点勾放行）；开启后允许受邀 Agent 在 max_hops 内自动互相接力")
+      .addToggle((t) =>
+        t.setValue(false).onChange((v) => {
+          this.autoBounded = v;
+        })
+      );
+
+    new Setting(contentEl).addButton((b) =>
+      b
+        .setButtonText("创建讨论室")
+        .setCta()
+        .onClick(async () => {
+          const title = this.title || `多Agent讨论 ${new Date().toISOString().slice(0, 10)}`;
+          const participants =
+            this.selected.size > 0
+              ? Array.from(this.selected)
+              : ["codex", "agy"];
+          this.close();
+          await this.onSubmit({
+            title,
+            participants,
+            autoBounded: this.autoBounded,
+          });
+        })
+    );
+  }
+}
+
+function suggestHandleFromTitle(title: string): string {
+  const cleaned = title
+    .replace(/[^\p{L}\p{N}_-]+/gu, "")
+    .slice(0, 16);
+  return cleaned || "Agent";
+}
+
+export type QuickActionChoice =
+  | "bind-external"
+  | "batch-import"
+  | "new-thread"
+  | "new-room";
+
+/**
+ * Clean launcher modal shown when clicking Obsidian Bases' `+ New` button
+ * inside Agent Hub.base, or from the left Ribbon icon.
+ */
+export class QuickCreateOrBindModal extends Modal {
+  private decided = false;
+
+  constructor(
+    app: App,
+    private onChoose: (choice: QuickActionChoice) => void,
+    private onCancel?: () => void
+  ) {
+    super(app);
+  }
+
+  onOpen(): void {
+    const { contentEl } = this;
+    contentEl.empty();
+    contentEl.createEl("h2", { text: "新建或绑定 Agent" });
+    contentEl.createEl("p", {
+      text: "选择要加入 Agent 通讯录的会话类型：",
+      cls: "setting-item-description",
+    });
+
+    new Setting(contentEl)
+      .setName("绑定单条外部 Codex / Antigravity 会话")
+      .setDesc("搜索并挑一条本机已有对话，起个 @名字 即可在全库随时 @ 它")
+      .addButton((b) =>
+        b
+          .setButtonText("去选择会话")
+          .setCta()
+          .onClick(() => {
+            this.decided = true;
+            this.close();
+            this.onChoose("bind-external");
+          })
+      );
+
+    new Setting(contentEl)
+      .setName("批量导入外部会话（自选 / 最近活跃）")
+      .setDesc("一键勾选近 24h 活跃、最近 N 条或手动多选，批量生成命名 Agent 档案")
+      .addButton((b) =>
+        b.setButtonText("批量导入").onClick(() => {
+          this.decided = true;
+          this.close();
+          this.onChoose("batch-import");
+        })
+      );
+
+    new Setting(contentEl)
+      .setName("新建空白命名 Agent 会话")
+      .setDesc("创建一篇新的 Append-Only Markdown 对话档案，首轮发送自动建线程")
+      .addButton((b) =>
+        b.setButtonText("新建会话").onClick(() => {
+          this.decided = true;
+          this.close();
+          this.onChoose("new-thread");
+        })
+      );
+
+    new Setting(contentEl)
+      .setName("新建多 Agent 共享讨论室 (Room)")
+      .setDesc("邀请多位命名 Agent 在同一篇 Markdown 里协作或跨平台接力")
+      .addButton((b) =>
+        b.setButtonText("新建讨论室").onClick(() => {
+          this.decided = true;
+          this.close();
+          this.onChoose("new-room");
+        })
+      );
+  }
+
+  onClose(): void {
+    if (!this.decided) {
+      this.onCancel?.();
+    }
+  }
+}
+
+export interface BatchImportSelection {
+  summary: ExternalThreadSummary;
+  handle: string;
+}
+
+/**
+ * Multi-select modal for batch-importing external Codex / Antigravity threads:
+ * supports search, provider filtering, 1-click presets (last 24h / top 5 / top 10),
+ * inline @handle customization, and automatic skipping of already-bound threads.
+ */
+export class BatchImportThreadsModal extends Modal {
+  private selectedIds = new Set<string>();
+  private handleDrafts = new Map<string, string>();
+  private providerFilter: "all" | ProviderId = "all";
+  private searchQuery = "";
+  private syncMode: SyncMode = "recent";
+  private listEl!: HTMLElement;
+  private submitBtn!: HTMLButtonElement;
+
+  constructor(
+    app: App,
+    private threads: ExternalThreadSummary[],
+    private existingThreadMap: Map<string, string>, // threadId -> existing @handle
+    private existingHandles: Set<string>, // lowercase existing handles
+    private onImport: (
+      selections: BatchImportSelection[],
+      syncMode: SyncMode
+    ) => Promise<void>
+  ) {
+    super(app);
+    // Pre-generate collision-free default @handles for every unbound thread
+    const taken = new Set(existingHandles);
+    for (const t of threads) {
+      if (existingThreadMap.has(t.externalId)) continue;
+      const base = suggestHandleFromTitle(t.title);
+      let candidate = base;
+      let idx = 2;
+      while (taken.has(candidate.toLowerCase())) {
+        candidate = `${base}_${idx++}`;
+      }
+      taken.add(candidate.toLowerCase());
+      this.handleDrafts.set(t.externalId, candidate);
+    }
+  }
+
+  onOpen(): void {
+    const { contentEl, modalEl } = this;
+    modalEl.addClass("ap-batch-modal");
+    contentEl.empty();
+    contentEl.createEl("h2", { text: "批量导入外部会话" });
+
+    // Row 1: Search + Provider filter + Sync range
+    const controls = contentEl.createDiv({ cls: "ap-batch-controls" });
+    const searchInput = controls.createEl("input", {
+      type: "text",
+      placeholder: "搜索会话标题或平台...",
+      cls: "ap-batch-search",
+    });
+    searchInput.addEventListener("input", () => {
+      this.searchQuery = searchInput.value.trim().toLowerCase();
+      this.renderList();
+    });
+
+    const provSelect = controls.createEl("select", { cls: "dropdown" });
+    provSelect.createEl("option", { value: "all", text: "全部平台" });
+    provSelect.createEl("option", { value: "codex", text: "仅 Codex" });
+    provSelect.createEl("option", { value: "agy", text: "仅 Antigravity" });
+    provSelect.addEventListener("change", () => {
+      this.providerFilter = provSelect.value as "all" | ProviderId;
+      this.renderList();
+    });
+
+    const syncSelect = controls.createEl("select", { cls: "dropdown" });
+    syncSelect.createEl("option", { value: "recent", text: "导入最近 10 条历史" });
+    syncSelect.createEl("option", { value: "append_from_now", text: "仅从现在起追加" });
+    syncSelect.createEl("option", { value: "full", text: "导入最近 40 条历史" });
+    syncSelect.value = this.syncMode;
+    syncSelect.addEventListener("change", () => {
+      this.syncMode = syncSelect.value as SyncMode;
+    });
+
+    // Row 2: Quick preset buttons
+    const presets = contentEl.createDiv({ cls: "ap-batch-presets" });
+    const addPresetBtn = (label: string, onClick: () => void) => {
+      const b = presets.createEl("button", { text: label, cls: "ap-inline-btn" });
+      b.type = "button";
+      b.addEventListener("click", onClick);
+    };
+
+    addPresetBtn("近 24h 活跃", () => {
+      const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+      this.selectedIds.clear();
+      for (const t of this.getFilteredUnbound()) {
+        if (t.updatedAt >= cutoff) this.selectedIds.add(t.externalId);
+      }
+      this.renderList();
+    });
+
+    addPresetBtn("最近 5 条", () => {
+      this.selectedIds.clear();
+      for (const t of this.getFilteredUnbound().slice(0, 5)) {
+        this.selectedIds.add(t.externalId);
+      }
+      this.renderList();
+    });
+
+    addPresetBtn("最近 10 条", () => {
+      this.selectedIds.clear();
+      for (const t of this.getFilteredUnbound().slice(0, 10)) {
+        this.selectedIds.add(t.externalId);
+      }
+      this.renderList();
+    });
+
+    addPresetBtn("清空勾选", () => {
+      this.selectedIds.clear();
+      this.renderList();
+    });
+
+    // Row 3: Scrollable list
+    this.listEl = contentEl.createDiv({ cls: "ap-batch-list" });
+
+    // Row 4: Footer action bar
+    const footer = contentEl.createDiv({ cls: "ap-batch-footer" });
+    const cancelBtn = footer.createEl("button", { text: "取消" });
+    cancelBtn.type = "button";
+    cancelBtn.addEventListener("click", () => this.close());
+
+    this.submitBtn = footer.createEl("button", {
+      text: "批量导入 (0)",
+      cls: "mod-cta",
+    });
+    this.submitBtn.type = "button";
+    this.submitBtn.addEventListener("click", async () => {
+      const chosen = this.collectValidSelections();
+      if (!chosen) return;
+      this.submitBtn.disabled = true;
+      this.submitBtn.setText(`正在导入 ${chosen.length} 条...`);
+      this.close();
+      await this.onImport(chosen, this.syncMode);
+    });
+
+    this.renderList();
+  }
+
+  private getFilteredThreads(): ExternalThreadSummary[] {
+    return this.threads.filter((t) => {
+      if (this.providerFilter !== "all" && t.provider !== this.providerFilter) {
+        return false;
+      }
+      if (this.searchQuery) {
+        const hay = `${t.title} ${t.provider} ${t.externalId}`.toLowerCase();
+        if (!hay.includes(this.searchQuery)) return false;
+      }
+      return true;
+    });
+  }
+
+  private getFilteredUnbound(): ExternalThreadSummary[] {
+    return this.getFilteredThreads().filter(
+      (t) => !this.existingThreadMap.has(t.externalId)
+    );
+  }
+
+  private renderList(): void {
+    this.listEl.empty();
+    const visible = this.getFilteredThreads().slice(0, 120);
+    if (visible.length === 0) {
+      this.listEl.createDiv({
+        text: "没有匹配的外部会话",
+        cls: "ap-batch-empty",
+      });
+      this.updateSubmitLabel();
+      return;
+    }
+
+    for (const item of visible) {
+      const boundHandle = this.existingThreadMap.get(item.externalId);
+      const row = this.listEl.createDiv({
+        cls: `ap-batch-row${boundHandle ? " is-bound" : ""}`,
+      });
+
+      const cb = row.createEl("input", { type: "checkbox" });
+      cb.disabled = Boolean(boundHandle);
+      cb.checked = !boundHandle && this.selectedIds.has(item.externalId);
+      cb.addEventListener("change", () => {
+        if (cb.checked) this.selectedIds.add(item.externalId);
+        else this.selectedIds.delete(item.externalId);
+        this.updateSubmitLabel();
+      });
+
+      const info = row.createDiv({ cls: "ap-batch-info" });
+      const top = info.createDiv({ cls: "ap-suggest-top" });
+      top.createSpan({
+        text:
+          item.provider === "codex"
+            ? "Codex"
+            : item.appSource === "desktop-app"
+              ? "AGY App"
+              : "AGY CLI",
+        cls: `ap-badge ap-badge-${item.provider}`,
+      });
+      top.createSpan({ text: item.title, cls: "ap-batch-title" });
+      info.createDiv({
+        text: `${formatRelativeTime(item.updatedAt)} · ${new Date(
+          item.updatedAt
+        ).toLocaleString()}`,
+        cls: "ap-suggest-desc",
+      });
+
+      if (boundHandle) {
+        row.createSpan({
+          text: `已绑定 @${boundHandle}`,
+          cls: "ap-batch-bound-tag",
+        });
+      } else {
+        const handleWrap = row.createDiv({ cls: "ap-batch-handle-wrap" });
+        handleWrap.createSpan({ text: "@", cls: "ap-batch-at" });
+        const input = handleWrap.createEl("input", {
+          type: "text",
+          cls: "ap-batch-handle-input",
+          value: this.handleDrafts.get(item.externalId) ?? "",
+          placeholder: "handle",
+        });
+        input.addEventListener("input", () => {
+          this.handleDrafts.set(item.externalId, normalizeHandle(input.value));
+          if (input.value.trim() && !this.selectedIds.has(item.externalId)) {
+            this.selectedIds.add(item.externalId);
+            cb.checked = true;
+            this.updateSubmitLabel();
+          }
+        });
+      }
+    }
+
+    this.updateSubmitLabel();
+  }
+
+  private updateSubmitLabel(): void {
+    const count = this.selectedIds.size;
+    this.submitBtn.setText(`批量导入 (${count})`);
+    this.submitBtn.disabled = count === 0;
+  }
+
+  private collectValidSelections(): BatchImportSelection[] | null {
+    const byId = new Map(this.threads.map((t) => [t.externalId, t]));
+    const used = new Set(this.existingHandles);
+    const out: BatchImportSelection[] = [];
+
+    for (const id of this.selectedIds) {
+      const summary = byId.get(id);
+      if (!summary) continue;
+      const handle = normalizeHandle(this.handleDrafts.get(id) ?? "");
+      if (!handle) {
+        new Notice(`会话「${summary.title.slice(0, 20)}」的 @handle 不能为空`);
+        return null;
+      }
+      const key = handle.toLowerCase();
+      if (used.has(key)) {
+        new Notice(`存在重复的 @${handle}，请修改后再导入`);
+        return null;
+      }
+      used.add(key);
+      out.push({ summary, handle });
+    }
+
+    if (out.length === 0) {
+      new Notice("请先勾选至少一条会话");
+      return null;
+    }
+    return out;
+  }
+}
+
+function formatRelativeTime(tsMs: number): string {
+  const diffMin = Math.max(0, Math.round((Date.now() - tsMs) / 60000));
+  if (diffMin < 1) return "刚刚";
+  if (diffMin < 60) return `${diffMin} 分钟前`;
+  const diffHr = Math.round(diffMin / 60);
+  if (diffHr < 24) return `${diffHr} 小时前`;
+  return `${Math.round(diffHr / 24)} 天前`;
+}
+
+export class RenameAgentModal extends Modal {
+  private nextHandle: string;
+
+  constructor(
+    app: App,
+    private currentHandle: string,
+    private onConfirm: (newHandle: string) => Promise<void>
+  ) {
+    super(app);
+    this.nextHandle = currentHandle;
+  }
+
+  onOpen(): void {
+    const { contentEl } = this;
+    contentEl.empty();
+    contentEl.createEl("h2", { text: `重命名 Agent (@${this.currentHandle})` });
+    contentEl.createEl("p", {
+      text: "将同步更新文件名、Frontmatter handle、文末发送复选框以及全库所有双链/嵌入引用。",
+      cls: "setting-item-description",
+    });
+
+    let submitFn!: () => Promise<void>;
+
+    new Setting(contentEl)
+      .setName("新名称 (@handle)")
+      .addText((t) => {
+        t.setValue(this.currentHandle).onChange((v) => {
+          this.nextHandle = normalizeHandle(v);
+        });
+        t.inputEl.focus();
+        t.inputEl.select();
+        t.inputEl.addEventListener("keydown", (e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            void submitFn();
+          }
+        });
+      });
+
+    submitFn = async () => {
+      const cleaned = normalizeHandle(this.nextHandle);
+      if (!cleaned) {
+        new Notice("请输入有效的 @handle 名称");
+        return;
+      }
+      if (cleaned === this.currentHandle) {
+        this.close();
+        return;
+      }
+      this.close();
+      await this.onConfirm(cleaned);
+    };
+
+    new Setting(contentEl).addButton((b) =>
+      b
+        .setButtonText("确认重命名")
+        .setCta()
+        .onClick(() => void submitFn())
+    );
+  }
+}

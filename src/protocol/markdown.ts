@@ -1,0 +1,614 @@
+import { createHash } from "crypto";
+import { ParsedTrigger, WikilinkRef } from "../types";
+import { splitFrontmatter } from "./frontmatter";
+
+// Unicode-friendly @handle token: Chinese/CJK, letters, digits, underscore, hyphen
+export const HANDLE_TOKEN = "[\\p{L}\\p{N}_-]+";
+
+// Bottom draft send gate: "- [x] 发送给 @handle1 @handle2 (-> [[dest]])"
+// or English: "- [x] Send to @handle1 @handle2"
+// or short form: "- [x] @handle1" (only when inside bottom draft section with empty trailing text)
+const CHECKED_DRAFT_GATE_RE = new RegExp(
+  `^\\s*[-*]\\s+\\[[xX]\\]\\s+(?:(?:发送给|发给|转给|send\\s+to|send|ask|to)\\s+)?((?:@${HANDLE_TOKEN})(?:\\s+@${HANDLE_TOKEN})*)(?:\\s*(?:->|→)\\s*\\[\\[([^\\[\\]|]+)\\]\\])?\\s*$`,
+  "u"
+);
+
+// Unchecked bottom draft gate (used to detect draft zone / CM6 widget)
+export const UNCHECKED_DRAFT_GATE_RE = new RegExp(
+  `^\\s*[-*]\\s+\\[ \\]\\s+(?:(?:发送给|发给|转给|send\\s+to|send|ask|to)\\s+)?((?:@${HANDLE_TOKEN})(?:\\s+@${HANDLE_TOKEN})*)(?:\\s*(?:->|→)\\s*\\[\\[([^\\[\\]|]+)\\]\\])?\\s*$`,
+  "u"
+);
+
+// Inline checked mention anywhere in a note/thread/room:
+// "- [x] @handle question text (-> [[dest]])"
+// or "- [x] @handle1 @handle2 question text"
+const CHECKED_INLINE_MENTION_RE = new RegExp(
+  `^\\s*[-*]\\s+\\[[xX]\\]\\s+((?:@${HANDLE_TOKEN})(?:\\s+@${HANDLE_TOKEN})*)[ \\t：:　]+(.+?)\\s*$`,
+  "u"
+);
+
+// Unchecked relay line inside an Agent turn (for auto-bounded relay or waiting detection):
+// "- [ ] @handle question text"
+export const UNCHECKED_INLINE_MENTION_RE = new RegExp(
+  `^\\s*[-*]\\s+\\[ \\]\\s+((?:@${HANDLE_TOKEN})(?:\\s+@${HANDLE_TOKEN})*)[ \\t：:　]+(.+?)\\s*$`,
+  "u"
+);
+
+// Hidden Obsidian comment mention: "%% @handle question %%"
+const HIDDEN_COMMENT_RE = new RegExp(
+  `%%\\s*((?:@${HANDLE_TOKEN})(?:\\s+@${HANDLE_TOKEN})*)[ \\t：:　]+([^%]+?)\\s*%%`,
+  "gu"
+);
+
+// Optional return-reply shortcut checkbox generated after cross-agent embed:
+// "- [x] 回传给 @handle" / "- [x] Relay reply back to @handle"
+const CHECKED_RELAY_BACK_RE = new RegExp(
+  `^\\s*[-*]\\s+\\[[xX]\\]\\s+(?:将以上.*?回传给|回传给|relay\\s+back\\s+to)\\s+@(${HANDLE_TOKEN})\\s*$`,
+  "iu"
+);
+
+const DEST_SUFFIX_RE = /\s*(?:->|→)\s*\[\[([^\[\]|]+)\]\]\s*$/;
+const WIKILINK_RE = /(!?)\[\[([^\[\]]+)\]\]/g;
+const DRAFT_HEADING_RE = /^##\s+(?:@me|User|我)\s*$/i;
+const PROCESSED_MARKER_RE = /%%\s*ap:(?:done|sent|running|error)=/;
+const TURN_META_RE = /%%\s*ap:turn=([^\s|]+)(?:\s*\|\s*(.+?))?\s*%%/;
+const HOP_META_RE = /\bhop=(\d+)/;
+const FROM_META_RE = new RegExp(`\\bfrom=@(${HANDLE_TOKEN})`, "u");
+
+export function normalizeHandle(raw: string): string {
+  return raw.trim().replace(/^@+/, "");
+}
+
+export function extractHandles(rawHandles: string): string[] {
+  const matches = rawHandles.match(new RegExp(`@${HANDLE_TOKEN}`, "gu")) ?? [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const m of matches) {
+    const h = normalizeHandle(m);
+    const key = h.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(h);
+    }
+  }
+  return out;
+}
+
+export function hashReceipt(...parts: unknown[]): string {
+  return createHash("sha256")
+    .update(JSON.stringify(parts))
+    .digest("hex")
+    .slice(0, 20);
+}
+
+export function splitDestination(text: string): {
+  prompt: string;
+  destination?: string;
+} {
+  const m = DEST_SUFFIX_RE.exec(text);
+  if (!m) {
+    return { prompt: text.trim() };
+  }
+  return {
+    prompt: text.slice(0, m.index).trim(),
+    destination: m[1].trim(),
+  };
+}
+
+export interface DraftZoneInfo {
+  separatorLine: number; // line index of `---` right before `## @me`, or heading line if none
+  headingLine: number; // line index of `## @me`
+  gateLine: number; // line index of `- [ ] 发送给 @...` or `- [x] 发送给 @...`
+  checked: boolean;
+  targets: string[];
+  destination?: string;
+  draftText: string;
+}
+
+/**
+ * Locates the bottom draft zone (`---` + `## @me` + `- [ ]/- [x] 发送给 @handle`) in a Thread or Room file.
+ */
+export function findDraftZone(markdown: string): DraftZoneInfo | null {
+  const lines = markdown.split(/\r?\n/);
+  const fmEnd = getFrontmatterEndLine(lines);
+
+  let inFence: string | null = null;
+  let lastDraftHeading = -1;
+
+  for (let i = fmEnd; i < lines.length; i++) {
+    const s = lines[i].trim();
+    if (inFence) {
+      if (s.startsWith(inFence) && !s.slice(inFence.length).trim()) {
+        inFence = null;
+      }
+      continue;
+    }
+    const fenceMatch = /^(`{3,}|~{3,})/.exec(s);
+    if (fenceMatch) {
+      inFence = fenceMatch[1];
+      continue;
+    }
+    if (DRAFT_HEADING_RE.test(s)) {
+      lastDraftHeading = i;
+    }
+  }
+
+  if (lastDraftHeading === -1) return null;
+
+  // Locate optional `---` separator immediately preceding `## @me`
+  let separatorLine = lastDraftHeading;
+  for (let k = lastDraftHeading - 1; k >= fmEnd; k--) {
+    if (lines[k].trim() === "") continue;
+    if (/^-{3,}$/.test(lines[k].trim())) {
+      separatorLine = k;
+    }
+    break;
+  }
+
+  // Scan after heading for the checkbox gate line (ignoring code fences)
+  let fence: string | null = null;
+  for (let i = lastDraftHeading + 1; i < lines.length; i++) {
+    const line = lines[i];
+    const s = line.trim();
+    if (fence) {
+      if (s.startsWith(fence) && !s.slice(fence.length).trim()) fence = null;
+      continue;
+    }
+    const fm = /^(`{3,}|~{3,})/.exec(s);
+    if (fm) {
+      fence = fm[1];
+      continue;
+    }
+    if (PROCESSED_MARKER_RE.test(line)) continue;
+
+    const checkedMatch = CHECKED_DRAFT_GATE_RE.exec(line);
+    if (checkedMatch) {
+      const draftText = lines
+        .slice(lastDraftHeading + 1, i)
+        .join("\n")
+        .trim();
+      return {
+        separatorLine,
+        headingLine: lastDraftHeading,
+        gateLine: i,
+        checked: true,
+        targets: extractHandles(checkedMatch[1]),
+        destination: checkedMatch[2]?.trim(),
+        draftText,
+      };
+    }
+
+    const uncheckedMatch = UNCHECKED_DRAFT_GATE_RE.exec(line);
+    if (uncheckedMatch) {
+      const draftText = lines
+        .slice(lastDraftHeading + 1, i)
+        .join("\n")
+        .trim();
+      return {
+        separatorLine,
+        headingLine: lastDraftHeading,
+        gateLine: i,
+        checked: false,
+        targets: extractHandles(uncheckedMatch[1]),
+        destination: uncheckedMatch[2]?.trim(),
+        draftText,
+      };
+    }
+  }
+
+  return null;
+}
+
+export interface ScanOptions {
+  filePath: string;
+  autoTriggerHiddenComments: boolean;
+  knownHandles?: Set<string>; // lowercase handles to recognize; if omitted, accept any valid @handle
+}
+
+/**
+ * Parses a Markdown file and returns all actionable triggers:
+ * 1. Checked bottom draft gate in agent-thread / agent-room docs
+ * 2. Checked inline mentions `- [x] @handle ...` (human in-note mentions OR human-approved cross-agent relays)
+ * 3. Checked relay-back shortcut `- [x] 回传给 @handle`
+ * 4. Optional Obsidian hidden comments `%% @handle ... %%`
+ *
+ * Strictly ignores YAML frontmatter, code blocks, blockquotes, and already-processed lines.
+ */
+export function scanTriggers(
+  markdown: string,
+  options: ScanOptions
+): ParsedTrigger[] {
+  const { data } = splitFrontmatter(markdown);
+  const isAgentDoc =
+    data.type === "agent-thread" || data.type === "agent-room";
+  const lines = markdown.split(/\r?\n/);
+  const fmEnd = getFrontmatterEndLine(lines);
+  const triggers: ParsedTrigger[] = [];
+
+  // 1. Check bottom draft gate first (for agent-thread & agent-room)
+  const draftZone = isAgentDoc ? findDraftZone(markdown) : null;
+  const skipLineIndices = new Set<number>();
+
+  if (draftZone && draftZone.checked && draftZone.draftText.length > 0) {
+    let targets = filterKnownHandles(draftZone.targets, options.knownHandles);
+    // If the user renamed this agent-thread's `handle` in frontmatter, the bottom checkbox
+    // may still carry the stale old @handle. Fall back cleanly to this document's own handle!
+    if (
+      targets.length === 0 &&
+      data.type === "agent-thread" &&
+      typeof data.handle === "string" &&
+      data.handle.trim() &&
+      draftZone.targets.length === 1
+    ) {
+      targets = [normalizeHandle(data.handle)];
+    }
+    if (targets.length > 0) {
+      const key = hashReceipt(
+        "draft-gate",
+        options.filePath,
+        targets,
+        draftZone.destination ?? "",
+        draftZone.draftText
+      );
+      triggers.push({
+        kind: "draft-gate",
+        lineIndex: draftZone.gateLine,
+        rawLine: lines[draftZone.gateLine],
+        targets,
+        prompt: draftZone.draftText,
+        destination: draftZone.destination,
+        contextSnippet: "",
+        currentHeading: "## @me",
+        senderHandle: "@me",
+        hop: 0,
+        draftSectionStartLine: draftZone.separatorLine,
+        draftHeadingLine: draftZone.headingLine,
+        receiptKey: key,
+      });
+      skipLineIndices.add(draftZone.gateLine);
+    }
+  }
+
+  // 2. Scan the document body line-by-line for inline checkboxes & hidden comments
+  let fence: string | null = null;
+  let inMultilineComment = false;
+  let currentHeading = "";
+  let contextLines: string[] = [];
+  let gap = true;
+  let currentTurnSender = "@me";
+  let currentTurnHop = 0;
+  const occurrenceCounter = new Map<string, number>();
+
+  for (let i = fmEnd; i < lines.length; i++) {
+    // Do not scan inside the bottom draft area for inline mentions
+    if (draftZone && i >= draftZone.headingLine) {
+      break;
+    }
+    if (skipLineIndices.has(i)) continue;
+
+    const line = lines[i];
+    const s = line.trim();
+
+    if (fence) {
+      if (s.startsWith(fence) && !s.slice(fence.length).trim()) {
+        fence = null;
+      }
+      continue;
+    }
+    const fenceMatch = /^(`{3,}|~{3,})/.exec(s);
+    if (fenceMatch) {
+      fence = fenceMatch[1];
+      continue;
+    }
+
+    // Track turn metadata comments so we know if an inline checkbox came from an Agent turn
+    const turnMeta = TURN_META_RE.exec(s);
+    if (turnMeta) {
+      const metaBody = turnMeta[2] ?? "";
+      const fromMatch = FROM_META_RE.exec(metaBody);
+      currentTurnSender = fromMatch ? `@${fromMatch[1]}` : "@me";
+      const hopMatch = HOP_META_RE.exec(metaBody);
+      currentTurnHop = hopMatch ? Number(hopMatch[1]) : 0;
+      continue;
+    }
+
+    // Skip indented code blocks and blockquotes
+    if (line.startsWith("    ") || line.startsWith("\t") || s.startsWith(">")) {
+      continue;
+    }
+
+    // Skip already processed lines
+    if (PROCESSED_MARKER_RE.test(line)) {
+      gap = true;
+      continue;
+    }
+
+    const cleanInlineCode = line.replace(/`[^`]*`/g, "");
+
+    // Hidden Obsidian comment trigger: %% @handle question %%
+    if (
+      options.autoTriggerHiddenComments &&
+      !inMultilineComment &&
+      cleanInlineCode.includes("%%")
+    ) {
+      HIDDEN_COMMENT_RE.lastIndex = 0;
+      let cm: RegExpExecArray | null;
+      while ((cm = HIDDEN_COMMENT_RE.exec(cleanInlineCode)) !== null) {
+        const targets = filterKnownHandles(
+          extractHandles(cm[1]),
+          options.knownHandles
+        );
+        if (targets.length === 0) continue;
+        const { prompt, destination } = splitDestination(cm[2]);
+        if (!prompt) continue;
+
+        const beforeText = cleanInlineCode.slice(0, cm.index).trim();
+        const ctx = (beforeText || contextLines.join("\n")).slice(-900);
+        const sig = `hidden|${targets.join(",")}|${prompt}|${destination ?? ""}`;
+        const occ = occurrenceCounter.get(sig) ?? 0;
+        occurrenceCounter.set(sig, occ + 1);
+
+        // Skip if an embed directly follows this line already
+        if (hasFollowingAgentEmbed(lines, i)) continue;
+
+        triggers.push({
+          kind: "hidden-comment",
+          lineIndex: i,
+          rawLine: line,
+          targets,
+          prompt,
+          destination,
+          contextSnippet: ctx,
+          currentHeading,
+          senderHandle: currentTurnSender,
+          hop: currentTurnHop,
+          receiptKey: hashReceipt("hidden", options.filePath, sig, occ),
+        });
+      }
+    }
+
+    const commentDelimiterCount = (cleanInlineCode.match(/%%/g) ?? []).length;
+    if (commentDelimiterCount % 2 === 1) {
+      inMultilineComment = !inMultilineComment;
+      continue;
+    }
+    if (inMultilineComment || !s) {
+      gap = true;
+      continue;
+    }
+
+    if (s.startsWith("#")) {
+      currentHeading = s.replace(/^#+\s*/, "").trim().slice(0, 140);
+      contextLines = [];
+      gap = true;
+      continue;
+    }
+
+    // Check relay-back shortcut: "- [x] 回传给 @架构师"
+    const relayBack = CHECKED_RELAY_BACK_RE.exec(line);
+    if (relayBack) {
+      const target = normalizeHandle(relayBack[1]);
+      if (filterKnownHandles([target], options.knownHandles).length > 0) {
+        const ctx = contextLines.join("\n").slice(-1500);
+        const sig = `relay-back|${target}|${i}`;
+        triggers.push({
+          kind: "inline-checkbox",
+          lineIndex: i,
+          rawLine: line,
+          targets: [target],
+          prompt:
+            "请结合上方嵌入的外部 Agent 回复，继续推进或修正你的结论。",
+          contextSnippet: ctx,
+          currentHeading,
+          senderHandle: "@me",
+          hop: currentTurnHop + 1,
+          receiptKey: hashReceipt("relay-back", options.filePath, sig, ctx.slice(-200)),
+          relayBackToHandle: target,
+        });
+        continue;
+      }
+    }
+
+    // Check inline checked mention: "- [x] @handle question"
+    const inlineMatch = CHECKED_INLINE_MENTION_RE.exec(line);
+    if (inlineMatch) {
+      const targets = filterKnownHandles(
+        extractHandles(inlineMatch[1]),
+        options.knownHandles
+      );
+      if (targets.length > 0) {
+        const { prompt, destination } = splitDestination(inlineMatch[2]);
+        if (prompt) {
+          const sig = `inline|${targets.join(",")}|${prompt}|${destination ?? ""}`;
+          const occ = occurrenceCounter.get(sig) ?? 0;
+          occurrenceCounter.set(sig, occ + 1);
+          const ctx = contextLines.join("\n").slice(-1200);
+          triggers.push({
+            kind: "inline-checkbox",
+            lineIndex: i,
+            rawLine: line,
+            targets,
+            prompt,
+            destination,
+            contextSnippet: ctx,
+            currentHeading,
+            senderHandle: currentTurnSender,
+            hop: currentTurnSender !== "@me" ? currentTurnHop + 1 : 0,
+            receiptKey: hashReceipt("inline", options.filePath, sig, occ),
+          });
+          continue;
+        }
+      }
+    }
+
+    // Accumulate surrounding paragraph context for nearby mentions
+    if (!s.startsWith("![[") && !s.startsWith("<!--")) {
+      contextLines = gap
+        ? [s.slice(-700)]
+        : [...contextLines.slice(-12), s.slice(-700)];
+      gap = false;
+    } else if (s.startsWith("![[")) {
+      // Keep embed reference as context for relay-back checkboxes
+      contextLines = [...contextLines.slice(-12), s];
+    }
+  }
+
+  return triggers;
+}
+
+/**
+ * Finds unchecked `- [ ] @target ...` relay lines emitted inside an Agent's reply text.
+ * Used for both human-gated "waiting" inbox alerts and auto-bounded relay.
+ */
+export function extractPendingRelayRequests(
+  replyText: string,
+  knownHandles?: Set<string>
+): Array<{ targets: string[]; prompt: string; destination?: string; rawLine: string }> {
+  const lines = replyText.split(/\r?\n/);
+  let fence: string | null = null;
+  const results: Array<{
+    targets: string[];
+    prompt: string;
+    destination?: string;
+    rawLine: string;
+  }> = [];
+
+  for (const line of lines) {
+    const s = line.trim();
+    if (fence) {
+      if (s.startsWith(fence) && !s.slice(fence.length).trim()) fence = null;
+      continue;
+    }
+    const fm = /^(`{3,}|~{3,})/.exec(s);
+    if (fm) {
+      fence = fm[1];
+      continue;
+    }
+    if (s.startsWith(">") || line.startsWith("    ") || line.startsWith("\t")) {
+      continue;
+    }
+    const m = UNCHECKED_INLINE_MENTION_RE.exec(line);
+    if (!m) continue;
+    const targets = filterKnownHandles(extractHandles(m[1]), knownHandles);
+    if (targets.length === 0) continue;
+    const { prompt, destination } = splitDestination(m[2]);
+    if (!prompt) continue;
+    results.push({ targets, prompt, destination, rawLine: line });
+  }
+  return results;
+}
+
+/**
+ * Extracts all [[wikilinks]] and ![[embeds]] from a prompt text (ignoring fenced/inline code).
+ */
+export function extractWikilinks(text: string): WikilinkRef[] {
+  const lines = text.split(/\r?\n/);
+  let fence: string | null = null;
+  const refs: WikilinkRef[] = [];
+  const seen = new Set<string>();
+
+  for (const line of lines) {
+    const s = line.trim();
+    if (fence) {
+      if (s.startsWith(fence) && !s.slice(fence.length).trim()) fence = null;
+      continue;
+    }
+    const fm = /^(`{3,}|~{3,})/.exec(s);
+    if (fm) {
+      fence = fm[1];
+      continue;
+    }
+    const cleaned = line.replace(/`[^`]*`/g, "");
+    WIKILINK_RE.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = WIKILINK_RE.exec(cleaned)) !== null) {
+      const isEmbed = m[1] === "!";
+      const body = m[2].trim();
+      if (!body) continue;
+      const [targetPart, alias] = body.split("|");
+      const [rawPath, heading] = targetPart.split("#");
+      const path = rawPath.trim();
+      if (!path) continue;
+      const key = `${path}#${heading ?? ""}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      refs.push({
+        raw: m[0],
+        path,
+        heading: heading?.trim() || undefined,
+        alias: alias?.trim() || undefined,
+        isEmbed,
+      });
+    }
+  }
+  return refs;
+}
+
+/**
+ * Extracts a single Markdown heading section (from that heading until the next heading of equal or higher level).
+ */
+export function extractHeadingSection(
+  markdown: string,
+  headingTitle: string
+): string | null {
+  const lines = markdown.split(/\r?\n/);
+  const wanted = headingTitle.trim().toLowerCase();
+  let start = -1;
+  let startLevel = 0;
+  let fence: string | null = null;
+
+  for (let i = 0; i < lines.length; i++) {
+    const s = lines[i].trim();
+    if (fence) {
+      if (s.startsWith(fence) && !s.slice(fence.length).trim()) fence = null;
+      continue;
+    }
+    const fm = /^(`{3,}|~{3,})/.exec(s);
+    if (fm) {
+      fence = fm[1];
+      continue;
+    }
+    const hm = /^(#{1,6})\s+(.+?)\s*$/.exec(s);
+    if (!hm) continue;
+    const level = hm[1].length;
+    const title = hm[2].trim().toLowerCase();
+    if (start === -1) {
+      if (title === wanted) {
+        start = i;
+        startLevel = level;
+      }
+    } else if (level <= startLevel) {
+      return lines.slice(start, i).join("\n").trim();
+    }
+  }
+
+  if (start === -1) return null;
+  return lines.slice(start).join("\n").trim();
+}
+
+function filterKnownHandles(
+  handles: string[],
+  knownHandles?: Set<string>
+): string[] {
+  if (!knownHandles) return handles;
+  return handles.filter((h) => knownHandles.has(h.toLowerCase()));
+}
+
+function hasFollowingAgentEmbed(lines: string[], lineIndex: number): boolean {
+  for (let j = lineIndex + 1; j < Math.min(lines.length, lineIndex + 4); j++) {
+    const t = lines[j].trim();
+    if (!t) continue;
+    return /^!\[\[.*#T\d{3,}/.test(t);
+  }
+  return false;
+}
+
+export function getFrontmatterEndLine(lines: string[]): number {
+  if (lines.length === 0 || lines[0].trim() !== "---") return 0;
+  for (let i = 1; i < lines.length; i++) {
+    if (lines[i].trim() === "---" || lines[i].trim() === "...") {
+      return i + 1;
+    }
+  }
+  return 0;
+}

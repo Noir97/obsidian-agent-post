@@ -1,0 +1,236 @@
+import { App, Notice, PluginSettingTab, Setting } from "obsidian";
+import type AgentPostPlugin from "./main";
+import { ProviderId } from "./types";
+
+export class AgentPostSettingTab extends PluginSettingTab {
+  constructor(app: App, private plugin: AgentPostPlugin) {
+    super(app, plugin);
+  }
+
+  display(): void {
+    const { containerEl } = this;
+    containerEl.empty();
+
+    containerEl.createEl("h2", { text: "Agent Post — 设置" });
+    containerEl.createEl("p", {
+      text: "Append-Only Markdown 文档即会话 + 通讯录 @handle 映射 + 复选框门控跨 Agent 通信。",
+      cls: "setting-item-description",
+    });
+
+    // Runtime diagnostics block
+    const diagBox = containerEl.createDiv({ cls: "ap-diag-box" });
+    diagBox.createEl("div", {
+      text: "点击下方「检测运行环境」验证本机 Codex 与 Antigravity CLI 连通性（直接复用已登录账号，无需 API Key）。",
+      cls: "ap-diag-text",
+    });
+
+    new Setting(containerEl)
+      .setName("检测本机 Agent 运行环境")
+      .setDesc("自动探测 codex 与 agy CLI 路径、版本与登录态")
+      .addButton((btn) =>
+        btn
+          .setButtonText("一键检测")
+          .setCta()
+          .onClick(async () => {
+            btn.setDisabled(true);
+            btn.setButtonText("检测中...");
+            diagBox.empty();
+            try {
+              const results = await this.plugin.detectRuntimes();
+              for (const r of results) {
+                const row = diagBox.createDiv({ cls: "ap-diag-row" });
+                const icon = r.available ? "✅" : "❌";
+                row.setText(
+                  `${icon} ${r.provider.toUpperCase()}: ${
+                    r.available
+                      ? `${r.version || "OK"} (${r.executablePath})${r.authHint ? " · " + r.authHint : ""}`
+                      : r.error || "未检测到"
+                  }`
+                );
+              }
+            } finally {
+              btn.setDisabled(false);
+              btn.setButtonText("一键检测");
+            }
+          })
+      );
+
+    containerEl.createEl("h3", { text: "全局开关与目录结构" });
+
+    new Setting(containerEl)
+      .setName("暂停全部自动派发（全局总闸）")
+      .setDesc("开启后暂停所有复选框触发、隐藏批注与外部会话同步")
+      .addToggle((t) =>
+        t.setValue(this.plugin.settings.paused).onChange(async (val) => {
+          this.plugin.settings.paused = val;
+          await this.plugin.saveSettings();
+          this.plugin.refreshStatusBar();
+        })
+      );
+
+    new Setting(containerEl)
+      .setName("Threads 会话目录")
+      .setDesc("每个命名 Agent 的 Append-Only 主档案所在目录")
+      .addText((t) =>
+        t
+          .setPlaceholder("Agent Post/Threads")
+          .setValue(this.plugin.settings.threadsFolder)
+          .onChange(async (val) => {
+            this.plugin.settings.threadsFolder = val.trim() || "Agent Post/Threads";
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("Rooms 共享讨论室目录")
+      .setDesc("多 Agent 群聊共享文档目录")
+      .addText((t) =>
+        t
+          .setPlaceholder("Agent Post/Rooms")
+          .setValue(this.plugin.settings.roomsFolder)
+          .onChange(async (val) => {
+            this.plugin.settings.roomsFolder = val.trim() || "Agent Post/Rooms";
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("收件箱笔记路径 (Agent Inbox)")
+      .setDesc("统一纯文本通知收件箱，勾选复选框可跨端标已读")
+      .addText((t) =>
+        t
+          .setPlaceholder("Agent Post/Agent Inbox.md")
+          .setValue(this.plugin.settings.inboxPath)
+          .onChange(async (val) => {
+            this.plugin.settings.inboxPath = val.trim() || "Agent Post/Agent Inbox.md";
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("通讯录 Bases 文件路径")
+      .setDesc("Obsidian 原生 .base 数据库总览视图路径")
+      .addText((t) =>
+        t
+          .setPlaceholder("Agent Post/Agent Hub.base")
+          .setValue(this.plugin.settings.basePath)
+          .onChange(async (val) => {
+            this.plugin.settings.basePath = val.trim() || "Agent Post/Agent Hub.base";
+            await this.plugin.saveSettings();
+          })
+      )
+      .addButton((b) =>
+        b.setButtonText("生成/重置 Hub").onClick(async () => {
+          await this.plugin.ensureWorkspaceFiles(true);
+          new Notice("已更新 Agent Hub.base 与 Agent Inbox.md");
+        })
+      );
+
+    containerEl.createEl("h3", { text: "Codex 与 Antigravity CLI 适配" });
+
+    new Setting(containerEl)
+      .setName("默认平台")
+      .setDesc("新建会话时的默认 Agent 平台")
+      .addDropdown((d) =>
+        d
+          .addOption("codex", "Codex")
+          .addOption("agy", "Antigravity (agy)")
+          .setValue(this.plugin.settings.defaultProvider)
+          .onChange(async (val) => {
+            this.plugin.settings.defaultProvider = val as ProviderId;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("Codex CLI 路径（留空自动探测）")
+      .setDesc("自动兼容 macOS NVM / Homebrew / ChatGPT.app 内置路径")
+      .addText((t) =>
+        t
+          .setPlaceholder("自动探测")
+          .setValue(this.plugin.settings.codexPath)
+          .onChange(async (val) => {
+            this.plugin.settings.codexPath = val.trim();
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("Codex 默认模型（留空使用 CLI 默认）")
+      .addText((t) =>
+        t
+          .setPlaceholder("留空使用默认配置")
+          .setValue(this.plugin.settings.codexModel)
+          .onChange(async (val) => {
+            this.plugin.settings.codexModel = val.trim();
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("Antigravity (agy) CLI 路径（留空自动探测）")
+      .setDesc("默认探测 ~/.local/bin/agy 与 PATH")
+      .addText((t) =>
+        t
+          .setPlaceholder("自动探测")
+          .setValue(this.plugin.settings.agyPath)
+          .onChange(async (val) => {
+            this.plugin.settings.agyPath = val.trim();
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("Antigravity 默认模型（留空使用 CLI 默认）")
+      .setDesc("例如 gemini-4-neon-high、gemini-4-hydrogen-low（运行 agy models 查看）")
+      .addText((t) =>
+        t
+          .setPlaceholder("留空使用默认配置")
+          .setValue(this.plugin.settings.agyModel)
+          .onChange(async (val) => {
+            this.plugin.settings.agyModel = val.trim();
+            await this.plugin.saveSettings();
+          })
+      );
+
+    containerEl.createEl("h3", { text: "上下文装袋与同步" });
+
+    new Setting(containerEl)
+      .setName("自动装袋追问中的 [[双链]] 笔记")
+      .setDesc("发送时自动读取你在追问里引用的 [[笔记]] 或 [[笔记#小节]] 作为上下文")
+      .addToggle((t) =>
+        t.setValue(this.plugin.settings.autoHydrateWikilinks).onChange(async (val) => {
+          this.plugin.settings.autoHydrateWikilinks = val;
+          await this.plugin.saveSettings();
+        })
+      );
+
+    new Setting(containerEl)
+      .setName("支持隐藏批注触发 (%% @handle ... %%)")
+      .setDesc("在普通笔记中写入 Obsidian 隐藏批注并保存后自动触发（受防抖与幂等账本保护）")
+      .addToggle((t) =>
+        t
+          .setValue(this.plugin.settings.autoTriggerHiddenComments)
+          .onChange(async (val) => {
+            this.plugin.settings.autoTriggerHiddenComments = val;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("外部会话增量同步间隔（秒）")
+      .setDesc("定时从已绑定的外部 Codex / AGY 会话拉取新消息追加到文档（0 表示关闭自动轮询）")
+      .addText((t) =>
+        t
+          .setValue(String(this.plugin.settings.externalSyncIntervalSec))
+          .onChange(async (val) => {
+            const n = Number(val);
+            if (!Number.isNaN(n) && n >= 0) {
+              this.plugin.settings.externalSyncIntervalSec = Math.floor(n);
+              await this.plugin.saveSettings();
+              this.plugin.restartSyncTimer();
+            }
+          })
+      );
+  }
+}

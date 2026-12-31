@@ -1,0 +1,889 @@
+import {
+  AgentDocFrontmatter,
+  AgyAppSource,
+  ExternalTurn,
+  ProviderId,
+  RelayMode,
+  SteerRecord,
+  SyncMode,
+  ThreadStatus,
+} from "../types";
+import {
+  serializeFrontmatter,
+  splitFrontmatter,
+  updateFrontmatter,
+} from "./frontmatter";
+import { findDraftZone } from "./markdown";
+
+export function formatTimestamp(date: Date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(
+    date.getDate()
+  )} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+export function formatTurnCode(seq: number): string {
+  return `T${String(seq).padStart(3, "0")}`;
+}
+
+export function sanitizeHeadingSegment(text: string): string {
+  return text.replace(/[#|\[\]^]/g, "").trim();
+}
+
+export function buildTurnHeading(
+  seq: number,
+  speaker: string,
+  timestamp: string
+): string {
+  const cleanSpeaker = sanitizeHeadingSegment(speaker);
+  return `${formatTurnCode(seq)} · ${cleanSpeaker} · ${timestamp}`;
+}
+
+export function stripMdExtension(vaultPath: string): string {
+  return vaultPath.endsWith(".md") ? vaultPath.slice(0, -3) : vaultPath;
+}
+
+export function buildSectionEmbed(
+  targetFilePath: string,
+  heading: string
+): string {
+  return `![[${stripMdExtension(targetFilePath)}#${heading}]]`;
+}
+
+export function buildWikilink(targetFilePath: string, label?: string): string {
+  const clean = stripMdExtension(targetFilePath);
+  return label ? `[[${clean}|${label}]]` : `[[${clean}]]`;
+}
+
+export interface NewThreadTemplateOptions {
+  handle: string;
+  provider: ProviderId;
+  threadId?: string;
+  origin?: "obsidian" | "external";
+  appSource?: AgyAppSource;
+  description?: string;
+  aliases?: string[];
+  syncMode?: SyncMode;
+  relayMode?: RelayMode;
+  maxHops?: number;
+  initialHistory?: ExternalTurn[];
+  lastSyncedTurn?: string;
+  timestamp?: string;
+}
+
+/**
+ * Creates a clean, human-readable Append-Only Thread Markdown file.
+ */
+export function renderNewThreadDocument(opts: NewThreadTemplateOptions): string {
+  const ts = opts.timestamp ?? formatTimestamp();
+  const turns = opts.initialHistory ?? [];
+  let seq = 1;
+  const historyBlocks: string[] = [];
+
+  for (const turn of turns) {
+    const speaker = turn.role === "user" ? "@me" : `@${opts.handle}`;
+    const turnTs = turn.timestamp ?? ts;
+    const heading = buildTurnHeading(seq, speaker, turnTs);
+    const meta = `%% ap:turn=${turn.id} | from=${speaker}${
+      turn.role === "assistant" ? ` | provider=${opts.provider}` : ""
+    } %%`;
+    historyBlocks.push(`### ${heading}\n${meta}\n\n${turn.text.trim()}`);
+    if (turn.role === "assistant") seq += 1;
+  }
+
+  const fm: AgentDocFrontmatter = {
+    type: "agent-thread",
+    handle: opts.handle,
+    aliases: opts.aliases ?? [],
+    provider: opts.provider,
+    thread_id: opts.threadId ?? "",
+    origin: opts.origin ?? "obsidian",
+    app_source: opts.provider === "agy" ? opts.appSource ?? "cli" : undefined,
+    description: opts.description ?? "",
+    status: "idle",
+    relay_mode: opts.relayMode ?? "human-gated",
+    max_hops: opts.maxHops ?? 4,
+    relay_allow: [],
+    sync_mode: opts.syncMode ?? "append_from_now",
+    last_synced_turn: opts.lastSyncedTurn ?? "",
+    next_turn_seq: seq,
+    updated: ts,
+    tags: ["agent-thread", `agent/${opts.provider}`],
+  };
+
+  const parts = [serializeFrontmatter(fm)];
+  if (historyBlocks.length > 0) {
+    parts.push(historyBlocks.join("\n\n"));
+  }
+  parts.push(renderDraftZone(opts.handle));
+  return parts.join("\n\n") + "\n";
+}
+
+export function renderNewRoomDocument(opts: {
+  title: string;
+  participants: string[];
+  relayMode?: RelayMode;
+  maxHops?: number;
+  timestamp?: string;
+}): string {
+  const ts = opts.timestamp ?? formatTimestamp();
+  const fm: AgentDocFrontmatter = {
+    type: "agent-room",
+    participants: opts.participants,
+    status: "idle",
+    relay_mode: opts.relayMode ?? "human-gated",
+    max_hops: opts.maxHops ?? 4,
+    relay_allow: opts.participants,
+    next_turn_seq: 1,
+    updated: ts,
+    tags: ["agent-room"],
+  };
+  const sendTargets = opts.participants.map((p) => `@${p}`).join(" ");
+  return (
+    serializeFrontmatter(fm) +
+    `\n\n# ${opts.title}\n\n` +
+    renderDraftZoneRaw(sendTargets || "@codex") +
+    "\n"
+  );
+}
+
+export function renderDraftZone(defaultHandle: string): string {
+  return renderDraftZoneRaw(`@${defaultHandle}`);
+}
+
+export function renderDraftZoneRaw(targetExpression: string): string {
+  return `---\n\n## @me\n\n\n- [ ] 发送给 ${targetExpression}`;
+}
+
+export interface CommitUserTurnOptions {
+  markdown: string;
+  userPrompt: string;
+  senderHandle: string;
+  nextDefaultTarget: string;
+  receiptKey?: string;
+  hop?: number;
+  timestamp?: string;
+}
+
+export interface CommitUserTurnResult {
+  updatedMarkdown: string;
+  turnSeq: number;
+}
+
+/**
+ * Immediately commits a sent user turn (`### Txxx · @me`) and replaces the bottom
+ * draft zone with a fresh blank `---` + `## @me` + `- [ ] 发送给 @target` so the user
+ * can immediately compose a mid-turn Steering message (with full Markdown / images / wikilinks).
+ */
+export function commitUserTurnAndResetDraft(
+  opts: CommitUserTurnOptions
+): CommitUserTurnResult {
+  const ts = opts.timestamp ?? formatTimestamp();
+  const split = splitFrontmatter(opts.markdown);
+  const seq =
+    typeof split.data.next_turn_seq === "number" && split.data.next_turn_seq >= 1
+      ? split.data.next_turn_seq
+      : inferNextTurnSeq(opts.markdown);
+
+  const userHeading = buildTurnHeading(seq, opts.senderHandle, ts);
+  const userMetaParts = [`ap:turn=u_${String(seq).padStart(3, "0")}`];
+  userMetaParts.push(`from=${opts.senderHandle}`);
+  if (opts.hop && opts.hop > 0) userMetaParts.push(`hop=${opts.hop}`);
+  if (opts.receiptKey) userMetaParts.push(`done=${opts.receiptKey}`);
+  const userMeta = `%% ${userMetaParts.join(" | ")} %%`;
+
+  const userBlock = [
+    `### ${userHeading}`,
+    userMeta,
+    "",
+    opts.userPrompt.trim(),
+  ].join("\n");
+
+  let nextDoc = insertBeforeDraftZone(opts.markdown, userBlock, {
+    replaceDraftZone: true,
+    nextDefaultTarget: opts.nextDefaultTarget,
+  });
+
+  nextDoc = updateFrontmatter(nextDoc, {
+    next_turn_seq: seq + 1,
+    status: "running",
+    updated: ts,
+  });
+
+  return {
+    updatedMarkdown: nextDoc,
+    turnSeq: seq,
+  };
+}
+
+export interface CommitSteerTurnOptions {
+  markdown: string;
+  turnSeq: number;
+  steerIndex: number;
+  steerText: string;
+  senderHandle: string;
+  mode: "native" | "cancel-and-resend";
+  nextDefaultTarget: string;
+  receiptKey?: string;
+  timestamp?: string;
+}
+
+/**
+ * Commits a mid-turn Steering message right before the bottom `---` + `## @me` draft zone
+ * and resets the bottom draft zone to a fresh blank `## @me` for further steering/drafting.
+ */
+export function commitSteerTurnAndResetDraft(
+  opts: CommitSteerTurnOptions
+): string {
+  const ts = opts.timestamp ?? formatTimestamp();
+  const modeLabel = opts.mode === "native" ? "原生纠偏" : "中途转向";
+  const heading = `${buildTurnHeading(opts.turnSeq, opts.senderHandle, ts)} · ${modeLabel}`;
+  const metaParts = [
+    `ap:turn=steer_${String(opts.turnSeq).padStart(3, "0")}_${opts.steerIndex}`,
+    `from=${opts.senderHandle}`,
+    `mode=${opts.mode}`,
+  ];
+  if (opts.receiptKey) metaParts.push(`done=${opts.receiptKey}`);
+  const meta = `%% ${metaParts.join(" | ")} %%`;
+
+  const block = [`### ${heading}`, meta, "", opts.steerText.trim()].join("\n");
+
+  const nextDoc = insertBeforeDraftZone(opts.markdown, block, {
+    replaceDraftZone: true,
+    nextDefaultTarget: opts.nextDefaultTarget,
+  });
+
+  return updateFrontmatter(nextDoc, { updated: ts });
+}
+
+export interface AppendAssistantTurnOptions {
+  markdown: string;
+  turnSeq: number;
+  replyHandle: string;
+  provider: ProviderId;
+  replyText: string;
+  durationMs: number;
+  hydratedLinks?: string[];
+  toolsUsed?: string[];
+  hop?: number;
+  turnId?: string;
+  newThreadId?: string;
+  forkedFrom?: string;
+  newStatus?: ThreadStatus;
+  nextDefaultTarget?: string;
+  timestamp?: string;
+}
+
+/**
+ * Appends an Agent reply strictly BEFORE the bottom `---` + `## @me` draft zone
+ * without overwriting anything the user is currently composing at the bottom.
+ */
+export function appendAssistantTurn(
+  opts: AppendAssistantTurnOptions
+): { updatedMarkdown: string; assistantHeading: string } {
+  const ts = opts.timestamp ?? formatTimestamp();
+  const split = splitFrontmatter(opts.markdown);
+  const assistantHeading = buildTurnHeading(
+    opts.turnSeq,
+    `@${opts.replyHandle}`,
+    ts
+  );
+
+  const assistantMetaParts = [
+    `ap:turn=${opts.turnId || `a_${String(opts.turnSeq).padStart(3, "0")}`}`,
+    `provider=${opts.provider}`,
+    `from=@${opts.replyHandle}`,
+  ];
+  if (opts.hop && opts.hop > 0) assistantMetaParts.push(`hop=${opts.hop}`);
+  const assistantMeta = `%% ${assistantMetaParts.join(" | ")} %%`;
+
+  const traceCallout = buildTraceCallout(
+    opts.durationMs,
+    opts.hydratedLinks ?? [],
+    opts.toolsUsed ?? []
+  );
+
+  const replyBlock = [
+    `### ${assistantHeading}`,
+    assistantMeta,
+    "",
+    ...(traceCallout ? [traceCallout, ""] : []),
+    opts.replyText.trim(),
+  ].join("\n");
+
+  let nextDoc = insertBeforeDraftZone(opts.markdown, replyBlock, {
+    replaceDraftZone: false,
+    nextDefaultTarget:
+      opts.nextDefaultTarget ??
+      (split.data.handle ? `@${split.data.handle}` : `@${opts.replyHandle}`),
+  });
+
+  const fmPatch: Partial<AgentDocFrontmatter> = {
+    updated: ts,
+    status: opts.newStatus ?? "idle",
+  };
+  if (opts.newThreadId && !split.data.thread_id) {
+    fmPatch.thread_id = opts.newThreadId;
+  } else if (opts.newThreadId && opts.forkedFrom) {
+    fmPatch.thread_id = opts.newThreadId;
+    fmPatch.app_source = "cli";
+    fmPatch.forked_from = opts.forkedFrom;
+  }
+  if (opts.turnId) {
+    fmPatch.last_synced_turn = opts.turnId;
+  }
+
+  nextDoc = updateFrontmatter(nextDoc, fmPatch);
+  return {
+    updatedMarkdown: nextDoc,
+    assistantHeading,
+  };
+}
+
+/**
+ * Inserts a warning callout right before the bottom draft zone when a run whose
+ * user turn was already committed fails or is cancelled.
+ */
+export function appendErrorBeforeDraftZone(
+  markdown: string,
+  errorMessage: string,
+  nextDefaultTarget: string
+): string {
+  const callout = `> [!warning] Agent 执行失败\n> ${errorMessage.replace(/\n/g, "\n> ")}`;
+  return insertBeforeDraftZone(markdown, callout, {
+    replaceDraftZone: false,
+    nextDefaultTarget,
+  });
+}
+
+export interface AppendTurnPairOptions {
+  markdown: string;
+  userPrompt: string;
+  senderHandle: string; // "@me" or "@AgentA"
+  sourceLink?: string;
+  replyHandle: string; // without '@'
+  provider: ProviderId;
+  replyText: string;
+  durationMs: number;
+  hydratedLinks?: string[];
+  toolsUsed?: string[];
+  steers?: SteerRecord[];
+  hop?: number;
+  receiptKey?: string;
+  turnId?: string;
+  newThreadId?: string;
+  forkedFrom?: string;
+  newStatus?: ThreadStatus;
+  replaceDraftZone?: boolean;
+  nextDefaultTarget?: string; // e.g. "@认知导师"
+  timestamp?: string;
+}
+
+export interface AppendTurnPairResult {
+  updatedMarkdown: string;
+  assistantHeading: string;
+  turnSeq: number;
+}
+
+/**
+ * Strictly Append-Only commit for a completed user/sender -> agent turn pair.
+ * Never rewrites earlier history (preserves user highlights, edits, and inline notes).
+ */
+export function appendTurnPair(
+  opts: AppendTurnPairOptions
+): AppendTurnPairResult {
+  const ts = opts.timestamp ?? formatTimestamp();
+  const split = splitFrontmatter(opts.markdown);
+  const seq =
+    typeof split.data.next_turn_seq === "number" && split.data.next_turn_seq >= 1
+      ? split.data.next_turn_seq
+      : inferNextTurnSeq(opts.markdown);
+
+  const userHeading = buildTurnHeading(seq, opts.senderHandle, ts);
+  const assistantHeading = buildTurnHeading(seq, `@${opts.replyHandle}`, ts);
+
+  const userMetaParts = [`ap:turn=u_${String(seq).padStart(3, "0")}`];
+  userMetaParts.push(`from=${opts.senderHandle}`);
+  if (opts.hop && opts.hop > 0) userMetaParts.push(`hop=${opts.hop}`);
+  if (opts.receiptKey) userMetaParts.push(`done=${opts.receiptKey}`);
+  const userMeta = `%% ${userMetaParts.join(" | ")} %%`;
+
+  const sourceBanner = opts.sourceLink
+    ? `> 来源：${opts.sourceLink}\n\n`
+    : "";
+
+  const assistantMetaParts = [
+    `ap:turn=${opts.turnId || `a_${String(seq).padStart(3, "0")}`}`,
+    `provider=${opts.provider}`,
+    `from=@${opts.replyHandle}`,
+  ];
+  if (opts.hop && opts.hop > 0) assistantMetaParts.push(`hop=${opts.hop}`);
+  const assistantMeta = `%% ${assistantMetaParts.join(" | ")} %%`;
+
+  const traceCallout = buildTraceCallout(
+    opts.durationMs,
+    opts.hydratedLinks ?? [],
+    opts.toolsUsed ?? []
+  );
+
+  const steerBlock = buildSteersCallout(opts.steers ?? []);
+
+  const turnBlock = [
+    `### ${userHeading}`,
+    userMeta,
+    "",
+    `${sourceBanner}${opts.userPrompt.trim()}`,
+    ...(steerBlock ? ["", steerBlock] : []),
+    "",
+    `### ${assistantHeading}`,
+    assistantMeta,
+    "",
+    ...(traceCallout ? [traceCallout, ""] : []),
+    opts.replyText.trim(),
+  ].join("\n");
+
+  let nextDoc = insertBeforeDraftZone(opts.markdown, turnBlock, {
+    replaceDraftZone: Boolean(opts.replaceDraftZone),
+    nextDefaultTarget:
+      opts.nextDefaultTarget ??
+      (split.data.handle ? `@${split.data.handle}` : `@${opts.replyHandle}`),
+  });
+
+  const fmPatch: Partial<AgentDocFrontmatter> = {
+    next_turn_seq: seq + 1,
+    updated: ts,
+    status: opts.newStatus ?? "idle",
+  };
+  if (opts.newThreadId && !split.data.thread_id) {
+    fmPatch.thread_id = opts.newThreadId;
+  } else if (opts.newThreadId && opts.forkedFrom) {
+    fmPatch.thread_id = opts.newThreadId;
+    fmPatch.app_source = "cli";
+    fmPatch.forked_from = opts.forkedFrom;
+  }
+  if (opts.turnId) {
+    fmPatch.last_synced_turn = opts.turnId;
+  }
+
+  nextDoc = updateFrontmatter(nextDoc, fmPatch);
+  return {
+    updatedMarkdown: nextDoc,
+    assistantHeading,
+    turnSeq: seq,
+  };
+}
+
+/**
+ * Inserts external synced turns strictly BEFORE the bottom draft zone,
+ * preserving any unfinished draft the user has typed at the bottom.
+ */
+export function appendExternalTurns(
+  markdown: string,
+  turns: ExternalTurn[],
+  handle: string,
+  provider: ProviderId,
+  markUnread: boolean
+): { updatedMarkdown: string; appendedCount: number; lastTurnId?: string } {
+  if (turns.length === 0) {
+    return { updatedMarkdown: markdown, appendedCount: 0 };
+  }
+
+  const split = splitFrontmatter(markdown);
+  let seq =
+    typeof split.data.next_turn_seq === "number" && split.data.next_turn_seq >= 1
+      ? split.data.next_turn_seq
+      : inferNextTurnSeq(markdown);
+
+  const blocks: string[] = [];
+  let lastTurnId = split.data.last_synced_turn;
+
+  for (const turn of turns) {
+    // Idempotency guard against duplicate turn IDs OR already-present self-sent turn text
+    const trimmed = turn.text
+      .trim()
+      .replace(/^\[Mid-turn Steering from [^\]]+\]\s*/i, "")
+      .trim();
+    if (!trimmed) {
+      lastTurnId = turn.id;
+      continue;
+    }
+    const fingerprint = trimmed.slice(0, 120);
+    const alreadyInMarkdown =
+      markdown.includes(`ap:turn=${turn.id}`) ||
+      (fingerprint.length >= 4 && markdown.includes(fingerprint)) ||
+      markdown.includes(`\n\n${trimmed}\n`) ||
+      markdown.endsWith(`\n\n${trimmed}`);
+    if (alreadyInMarkdown) {
+      lastTurnId = turn.id;
+      continue;
+    }
+    const speaker = turn.role === "user" ? "@me" : `@${handle}`;
+    const ts = turn.timestamp ?? formatTimestamp();
+    const heading = buildTurnHeading(seq, speaker, ts);
+    const meta = `%% ap:turn=${turn.id} | from=${speaker}${
+      turn.role === "assistant" ? ` | provider=${provider}` : ""
+    } | origin=external %%`;
+    blocks.push(`### ${heading}\n${meta}\n\n${trimmed}`);
+    lastTurnId = turn.id;
+    if (turn.role === "assistant") seq += 1;
+  }
+
+  if (blocks.length === 0) {
+    // Still advance last_synced_turn cursor if it moved forward so we don't rescan old turns
+    const updated =
+      lastTurnId && lastTurnId !== split.data.last_synced_turn
+        ? updateFrontmatter(markdown, { last_synced_turn: lastTurnId })
+        : markdown;
+    return {
+      updatedMarkdown: updated,
+      appendedCount: 0,
+      lastTurnId,
+    };
+  }
+
+  let updated = insertBeforeDraftZone(markdown, blocks.join("\n\n"), {
+    replaceDraftZone: false,
+    nextDefaultTarget: `@${handle}`,
+  });
+
+  updated = updateFrontmatter(updated, {
+    next_turn_seq: seq,
+    last_synced_turn: lastTurnId,
+    updated: formatTimestamp(),
+    status: markUnread ? "unread" : split.data.status ?? "idle",
+  });
+
+  return {
+    updatedMarkdown: updated,
+    appendedCount: blocks.length,
+    lastTurnId,
+  };
+}
+
+/**
+ * Inserts a new block before the bottom draft zone (`---` + `## @me`)
+ * or replaces the consumed draft zone with a fresh blank one.
+ */
+export function insertBeforeDraftZone(
+  markdown: string,
+  newBlock: string,
+  opts: { replaceDraftZone: boolean; nextDefaultTarget: string }
+): string {
+  const lines = markdown.split(/\r?\n/);
+  const draft = findDraftZone(markdown);
+
+  if (!draft) {
+    return (
+      markdown.trimEnd() +
+      "\n\n" +
+      newBlock.trim() +
+      "\n\n" +
+      renderDraftZoneRaw(opts.nextDefaultTarget) +
+      "\n"
+    );
+  }
+
+  const beforeDraft = lines.slice(0, draft.separatorLine).join("\n").trimEnd();
+  if (opts.replaceDraftZone) {
+    return (
+      beforeDraft +
+      "\n\n" +
+      newBlock.trim() +
+      "\n\n" +
+      renderDraftZoneRaw(opts.nextDefaultTarget) +
+      "\n"
+    );
+  }
+
+  const existingDraft = lines.slice(draft.separatorLine).join("\n").trim();
+  return beforeDraft + "\n\n" + newBlock.trim() + "\n\n" + existingDraft + "\n";
+}
+
+/**
+ * Appends a quoted selection / snippet cleanly into the bottom `## @me` draft zone
+ * without firing the checkbox.
+ */
+export function appendToDraftZone(
+  markdown: string,
+  snippet: string,
+  defaultTarget: string
+): string {
+  const lines = markdown.split(/\r?\n/);
+  const draft = findDraftZone(markdown);
+  if (!draft) {
+    return (
+      markdown.trimEnd() +
+      `\n\n---\n\n## @me\n\n${snippet.trim()}\n\n- [ ] 发送给 ${defaultTarget}\n`
+    );
+  }
+
+  const head = lines.slice(0, draft.gateLine).join("\n").trimEnd();
+  const tail = lines.slice(draft.gateLine).join("\n");
+  return `${head}\n\n${snippet.trim()}\n\n${tail}`;
+}
+
+/**
+ * Synchronizes a stale bottom draft-gate target `@oldHandle` to the document's current
+ * frontmatter `handle` (only when the draft gate is unchecked and targets a single unknown handle).
+ */
+export function syncStaleDraftGateHandle(
+  markdown: string,
+  knownHandles: Set<string>
+): string {
+  const { data } = splitFrontmatter(markdown);
+  if (data.type !== "agent-thread") return markdown;
+  const ownHandle =
+    typeof data.handle === "string" ? data.handle.trim().replace(/^@+/, "") : "";
+  if (!ownHandle) return markdown;
+
+  const draft = findDraftZone(markdown);
+  if (!draft || draft.checked || draft.targets.length !== 1) return markdown;
+
+  const currentTarget = draft.targets[0];
+  if (currentTarget.toLowerCase() === ownHandle.toLowerCase()) return markdown;
+  // Do not overwrite if user intentionally switched target to another valid contact
+  if (knownHandles.has(currentTarget.toLowerCase())) return markdown;
+
+  const lines = markdown.split(/\r?\n/);
+  const destSuffix = draft.destination ? ` -> [[${draft.destination}]]` : "";
+  lines[draft.gateLine] = `- [ ] 发送给 @${ownHandle}${destSuffix}`;
+  return lines.join("\n");
+}
+
+/**
+ * Marks a triggered inline line as processed and inserts the section embed
+ * (and optional cross-agent relay-back checkbox) directly underneath.
+ */
+export function markInlineLineAndEmbed(
+  markdown: string,
+  lineIndex: number,
+  receiptKey: string,
+  embedLine: string,
+  relayBackToHandle?: string
+): string {
+  const lines = markdown.split(/\r?\n/);
+  if (lineIndex < 0 || lineIndex >= lines.length) {
+    return markdown;
+  }
+
+  const original = lines[lineIndex];
+  const stamped = original.includes(`ap:done=${receiptKey}`)
+    ? original
+    : `${original} %% ap:done=${receiptKey} %%`;
+
+  const insertions = [stamped, "", embedLine];
+  if (relayBackToHandle) {
+    insertions.push(`- [ ] 将以上回复回传给 @${relayBackToHandle}`);
+  }
+
+  lines.splice(lineIndex, 1, ...insertions);
+  return lines.join("\n");
+}
+
+/**
+ * Marks a failed trigger with a warning callout.
+ * For draft-gate triggers, unchecks the box cleanly so the user can retry with 1 click;
+ * for inline triggers, stamps `ap:error` to prevent auto-retry loops.
+ */
+export function appendErrorAfterLine(
+  markdown: string,
+  lineIndex: number,
+  receiptKey: string,
+  errorMessage: string,
+  isDraftGate = false
+): string {
+  const lines = markdown.split(/\r?\n/);
+  if (lineIndex < 0 || lineIndex >= lines.length) return markdown;
+  const original = lines[lineIndex];
+  const updatedLine = isDraftGate
+    ? original.replace(/\[[xX]\]/, "[ ]")
+    : original.includes(`ap:error=${receiptKey}`)
+      ? original
+      : `${original} %% ap:error=${receiptKey} %%`;
+  const callout = `\n> [!warning] Agent 执行失败\n> ${errorMessage.replace(/\n/g, "\n> ")}\n`;
+  lines.splice(lineIndex, 1, updatedLine, callout);
+  return lines.join("\n");
+}
+
+/**
+ * Inserts an embed at the end of a target note or a specific heading section (`[[Note#Heading]]`).
+ */
+export function embedIntoDestination(
+  markdown: string,
+  embedLine: string,
+  heading?: string
+): string {
+  if (markdown.includes(embedLine)) return markdown;
+  if (!heading) {
+    return `${markdown.trimEnd()}\n\n${embedLine}\n`;
+  }
+
+  const lines = markdown.split(/\r?\n/);
+  const wanted = heading.trim().toLowerCase();
+  let start = -1;
+  let startLevel = 0;
+  let insertAt = lines.length;
+  let fence: string | null = null;
+
+  for (let i = 0; i < lines.length; i++) {
+    const s = lines[i].trim();
+    if (fence) {
+      if (s.startsWith(fence) && !s.slice(fence.length).trim()) fence = null;
+      continue;
+    }
+    const fm = /^(`{3,}|~{3,})/.exec(s);
+    if (fm) {
+      fence = fm[1];
+      continue;
+    }
+    const hm = /^(#{1,6})\s+(.+?)\s*$/.exec(s);
+    if (!hm) continue;
+    if (start === -1) {
+      if (hm[2].trim().toLowerCase() === wanted) {
+        start = i;
+        startLevel = hm[1].length;
+      }
+    } else if (hm[1].length <= startLevel) {
+      insertAt = i;
+      break;
+    }
+  }
+
+  if (start === -1) {
+    // Heading not found: append cleanly at end of file under the requested heading
+    return `${markdown.trimEnd()}\n\n## ${heading}\n\n${embedLine}\n`;
+  }
+
+  const before = lines.slice(0, insertAt).join("\n").trimEnd();
+  const after = lines.slice(insertAt).join("\n").trimStart();
+  return after
+    ? `${before}\n\n${embedLine}\n\n${after}\n`
+    : `${before}\n\n${embedLine}\n`;
+}
+
+/**
+ * Renders the default Agent Inbox.md template.
+ */
+export function renderInitialInbox(basePath: string): string {
+  return [
+    "---",
+    "tags: [agent-post, agent-inbox]",
+    "---",
+    "# Agent Inbox",
+    "",
+    `${buildWikilink(basePath, "通讯录与会话总览")} · 勾选复选框即标记已读，并同步清除对应会话的未读状态。`,
+    "",
+    "## 通知",
+    "",
+  ].join("\n");
+}
+
+/**
+ * Prepends a notification line into `Agent Inbox.md` under `## 通知` (idempotent via ^msg-<uid>).
+ */
+export function prependInboxNotice(
+  inboxMarkdown: string,
+  opts: {
+    uid: string;
+    title: string;
+    targetPath: string;
+    targetHeading?: string;
+    sourcePath?: string;
+    timestamp?: string;
+  }
+): string {
+  const markerId = `^msg-${opts.uid}`;
+  if (inboxMarkdown.includes(markerId)) return inboxMarkdown;
+
+  const ts = opts.timestamp ?? formatTimestamp();
+  const targetClean = stripMdExtension(opts.targetPath);
+  const targetLink = opts.targetHeading
+    ? `[[${targetClean}#${opts.targetHeading}|${opts.title}]]`
+    : `[[${targetClean}|${opts.title}]]`;
+  const sourceSuffix = opts.sourcePath
+    ? ` · ${buildWikilink(opts.sourcePath, "原文")}`
+    : "";
+  const entry = `- [ ] ${ts} · ${targetLink}${sourceSuffix} ${markerId}`;
+
+  const headingMarker = "## 通知";
+  const idx = inboxMarkdown.indexOf(headingMarker);
+  if (idx === -1) {
+    return `${inboxMarkdown.trimEnd()}\n\n${headingMarker}\n${entry}\n`;
+  }
+
+  const afterHeading = idx + headingMarker.length;
+  const rest = inboxMarkdown.slice(afterHeading);
+  const newlinePos = rest.indexOf("\n");
+  if (newlinePos === -1) {
+    return `${inboxMarkdown}\n${entry}\n`;
+  }
+  const insertPos = afterHeading + newlinePos + 1;
+  return (
+    inboxMarkdown.slice(0, insertPos) + entry + "\n" + inboxMarkdown.slice(insertPos)
+  );
+}
+
+/**
+ * Extracts target note paths of inbox items that the user has checked off (`- [x]`).
+ */
+export function extractCheckedInboxTargets(inboxMarkdown: string): string[] {
+  const targets: string[] = [];
+  for (const line of inboxMarkdown.split(/\r?\n/)) {
+    if (!/^\s*[-*]\s+\[[xX]\]\s+/.test(line)) continue;
+    const m = /\[\[([^\]|#]+)(?:#[^\]|]+)?(?:\|[^\]]+)?\]\]/.exec(line);
+    if (m) {
+      const p = m[1].trim();
+      targets.push(p.endsWith(".md") ? p : `${p}.md`);
+    }
+  }
+  return targets;
+}
+
+function buildSteersCallout(steers: SteerRecord[]): string {
+  if (steers.length === 0) return "";
+  return steers
+    .map((s) => {
+      const modeLabel = s.mode === "native" ? "原生 Steering" : "中止并转向";
+      const timePart = s.timestamp.split(" ")[1] ?? s.timestamp;
+      const body = s.text
+        .trim()
+        .split(/\r?\n/)
+        .map((ln) => `> ${ln}`)
+        .join("\n");
+      return `> [!tip] 中途纠偏（${timePart} · ${modeLabel}）\n${body}`;
+    })
+    .join("\n\n");
+}
+
+function buildTraceCallout(
+  durationMs: number,
+  hydratedLinks: string[],
+  toolsUsed: string[]
+): string {
+  const parts: string[] = [];
+  if (durationMs > 0) parts.push(`耗时 ${(durationMs / 1000).toFixed(1)}s`);
+  if (hydratedLinks.length > 0) parts.push(`注入 ${hydratedLinks.length} 篇双链`);
+  if (toolsUsed.length > 0) parts.push(`调用 ${toolsUsed.length} 次工具`);
+
+  if (parts.length === 0) return "";
+
+  const lines = [`> [!note]- 执行轨迹（${parts.join(" · ")}）`];
+  for (const link of hydratedLinks) {
+    lines.push(`> - 注入上下文：\`${link}\``);
+  }
+  for (const tool of toolsUsed) {
+    lines.push(`> - 工具：\`${tool}\``);
+  }
+  return lines.join("\n");
+}
+
+function inferNextTurnSeq(markdown: string): number {
+  let max = 0;
+  const re = /^###\s+T(\d{3,})\b/gm;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(markdown)) !== null) {
+    const n = Number(m[1]);
+    if (n > max) max = n;
+  }
+  return max + 1;
+}

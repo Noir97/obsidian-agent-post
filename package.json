@@ -1,0 +1,34 @@
+{
+  "name": "obsidian-agent-post",
+  "version": "0.1.0",
+  "description": "Append-only Markdown threads, named @agent contacts, and checkbox-gated cross-agent messaging for Codex & Antigravity in Obsidian.",
+  "main": "main.js",
+  "scripts": {
+    "dev": "node esbuild.config.mjs",
+    "build": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production",
+    "typecheck": "tsc -noEmit -skipLibCheck",
+    "test": "vitest run",
+    "test:live": "RUN_LIVE_CLI_TESTS=1 vitest run tests/live_cli.integration.test.ts",
+    "install:vault": "node scripts/install-to-vault.mjs"
+  },
+  "keywords": [
+    "obsidian",
+    "obsidian-plugin",
+    "codex",
+    "antigravity",
+    "multi-agent",
+    "markdown",
+    "local-first"
+  ],
+  "license": "MIT",
+  "devDependencies": {
+    "@codemirror/state": "^6.4.1",
+    "@codemirror/view": "^6.35.0",
+    "@types/node": "^22.10.0",
+    "builtin-modules": "^4.0.0",
+    "esbuild": "^0.24.2",
+    "obsidian": "latest",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}

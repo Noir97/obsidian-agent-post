@@ -1,0 +1,273 @@
+export type ProviderId = "codex" | "agy";
+
+export type ThreadStatus =
+  | "draft"
+  | "queued"
+  | "running"
+  | "waiting"
+  | "unread"
+  | "idle"
+  | "error";
+
+export type RelayMode = "human-gated" | "auto-bounded";
+
+export type SyncMode = "append_from_now" | "recent" | "full";
+
+export type AgyAppSource = "cli" | "desktop-app";
+
+export type ToolPermissionMode = "read-only" | "workspace-read" | "full";
+
+export interface AgentDocFrontmatter {
+  type?: "agent-thread" | "agent-room";
+  handle?: string;
+  aliases?: string[];
+  provider?: ProviderId;
+  thread_id?: string;
+  origin?: "obsidian" | "external";
+  app_source?: AgyAppSource;
+  forked_from?: string;
+  description?: string;
+  status?: ThreadStatus;
+  relay_mode?: RelayMode;
+  max_hops?: number;
+  relay_allow?: string[];
+  participants?: string[];
+  last_synced_turn?: string;
+  next_turn_seq?: number;
+  updated?: string;
+  tags?: string[];
+  [key: string]: unknown;
+}
+
+export interface AgentContact {
+  handle: string;
+  aliases: string[];
+  provider: ProviderId;
+  threadId: string;
+  filePath: string;
+  description: string;
+  status: ThreadStatus;
+  appSource?: AgyAppSource;
+  forkedFrom?: string;
+  isBuiltin?: boolean;
+}
+
+export interface ContactConflict {
+  handle: string;
+  filePaths: string[];
+}
+
+export type TriggerKind =
+  | "draft-gate"
+  | "inline-checkbox"
+  | "hidden-comment"
+  | "auto-relay";
+
+export interface ParsedTrigger {
+  kind: TriggerKind;
+  lineIndex: number;
+  rawLine: string;
+  targets: string[]; // normalized handle names without leading '@'
+  prompt: string;
+  destination?: string; // optional [[Note#Heading]] target
+  contextSnippet: string;
+  currentHeading: string;
+  senderHandle: string; // "@me" or "@AgentA"
+  hop: number;
+  draftSectionStartLine?: number; // for draft-gate
+  draftHeadingLine?: number; // for draft-gate
+  receiptKey: string;
+  relayBackToHandle?: string; // if checked inside a thread owned by another handle
+}
+
+export interface WikilinkRef {
+  raw: string;
+  path: string;
+  heading?: string;
+  alias?: string;
+  isEmbed: boolean;
+}
+
+export interface HydratedNote {
+  link: string;
+  filePath: string;
+  heading?: string;
+  content: string;
+  truncated: boolean;
+}
+
+export interface ExternalThreadSummary {
+  provider: ProviderId;
+  externalId: string;
+  title: string;
+  preview: string;
+  updatedAt: number; // epoch ms
+  appSource?: AgyAppSource;
+  rolloutPath?: string;
+  transcriptPath?: string;
+}
+
+export interface ExternalTurn {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  timestamp?: string;
+  toolsSummary?: string[];
+}
+
+export interface RuntimeStatus {
+  provider: ProviderId;
+  available: boolean;
+  executablePath?: string;
+  version?: string;
+  authHint?: string;
+  error?: string;
+}
+
+export interface ProgressEvent {
+  stage: "starting" | "thinking" | "tool" | "streaming" | "done" | "error";
+  message: string;
+  deltaText?: string;
+  toolName?: string;
+}
+
+export interface ImageAttachment {
+  link: string;
+  filePath: string; // vault-relative path
+  absPath: string; // absolute path on disk
+  mimeType: string;
+}
+
+export type SteerMode = "native" | "cancel-and-resend";
+
+export interface SteerRecord {
+  text: string;
+  timestamp: string;
+  mode: SteerMode;
+}
+
+export interface SteerResult {
+  mode: SteerMode;
+  accepted: boolean;
+}
+
+export interface ActiveRunSteerController {
+  readonly mode: SteerMode;
+  steer: (prompt: string, images?: ImageAttachment[]) => Promise<SteerResult>;
+}
+
+export interface SendTurnRequest {
+  threadId?: string;
+  prompt: string;
+  cwd: string;
+  vaultPath: string;
+  permissionMode: ToolPermissionMode;
+  model?: string;
+  images?: ImageAttachment[];
+  appSource?: AgyAppSource;
+  forkSeedContext?: string;
+  signal?: AbortSignal;
+  onProgress?: (event: ProgressEvent) => void;
+  onSteerReady?: (controller: ActiveRunSteerController) => void;
+}
+
+export interface SendTurnResult {
+  threadId: string;
+  replyText: string;
+  turnId?: string;
+  durationMs: number;
+  toolsUsed: string[];
+  model?: string;
+  forkedFrom?: string;
+}
+
+export interface AgentAdapter {
+  readonly id: ProviderId;
+  detectRuntime(): Promise<RuntimeStatus>;
+  listExternalThreads(limit?: number): Promise<ExternalThreadSummary[]>;
+  fetchExternalTurns(
+    summary: ExternalThreadSummary,
+    afterTurnId?: string,
+    limit?: number
+  ): Promise<ExternalTurn[]>;
+  sendTurn(request: SendTurnRequest): Promise<SendTurnResult>;
+}
+
+export interface ReceiptRecord {
+  key: string;
+  filePath: string;
+  stage: "running" | "done" | "error";
+  updatedAt: number;
+  targets: string[];
+  error?: string;
+  embedHeading?: string;
+}
+
+export interface AgentPostSettings {
+  rootFolder: string;
+  threadsFolder: string;
+  roomsFolder: string;
+  inboxPath: string;
+  basePath: string;
+  codexPath: string;
+  agyPath: string;
+  codexModel: string;
+  agyModel: string;
+  defaultProvider: ProviderId;
+  defaultThreadPermission: ToolPermissionMode;
+  inlineMentionPermission: ToolPermissionMode;
+  autoHydrateWikilinks: boolean;
+  maxHydratedCharsPerNote: number;
+  maxHydratedTotalChars: number;
+  autoTriggerHiddenComments: boolean;
+  debounceMs: number;
+  externalSyncIntervalSec: number;
+  paused: boolean;
+  defaultAutoRelayMaxHops: number;
+}
+
+export const DEFAULT_SETTINGS: AgentPostSettings = {
+  rootFolder: "Agent Post",
+  threadsFolder: "Agent Post/Threads",
+  roomsFolder: "Agent Post/Rooms",
+  inboxPath: "Agent Post/Agent Inbox.md",
+  basePath: "Agent Post/Agent Hub.base",
+  codexPath: "",
+  agyPath: "",
+  codexModel: "",
+  agyModel: "",
+  defaultProvider: "codex",
+  defaultThreadPermission: "full",
+  inlineMentionPermission: "full",
+  autoHydrateWikilinks: true,
+  maxHydratedCharsPerNote: 6000,
+  maxHydratedTotalChars: 18000,
+  autoTriggerHiddenComments: true,
+  debounceMs: 1200,
+  externalSyncIntervalSec: 120,
+  paused: false,
+  defaultAutoRelayMaxHops: 4,
+};
+
+/**
+ * Minimal storage abstraction so the Relay/Sync engine runs identically
+ * inside Obsidian Vault API AND inside pure in-memory/temp-dir Vitest E2E tests.
+ */
+export interface VaultFileStat {
+  path: string;
+  mtime: number;
+  size: number;
+}
+
+export interface VaultBridge {
+  getVaultRootPath(): string;
+  exists(path: string): Promise<boolean>;
+  read(path: string): Promise<string>;
+  create(path: string, content: string): Promise<void>;
+  modify(path: string, content: string): Promise<void>;
+  process(path: string, fn: (data: string) => string): Promise<string>;
+  ensureFolder(folderPath: string): Promise<void>;
+  listMarkdownFiles(): Promise<VaultFileStat[]>;
+  resolveLinkPath(linkPath: string, sourcePath: string): Promise<string | null>;
+  getActiveFilePath(): string | null;
+}

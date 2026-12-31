@@ -1,0 +1,1574 @@
+import {
+  App,
+  Editor,
+  FileSystemAdapter,
+  MarkdownView,
+  Notice,
+  Plugin,
+  TAbstractFile,
+  TFile,
+} from "obsidian";
+import { EditorView } from "@codemirror/view";
+import {
+  AgentPostSettings,
+  DEFAULT_SETTINGS,
+  ProviderId,
+  ReceiptRecord,
+  RuntimeStatus,
+  VaultBridge,
+  VaultFileStat,
+} from "./types";
+import { AgentPostSettingTab } from "./settings";
+import { ContactsRegistry } from "./registry/contacts";
+import { ReceiptStore } from "./registry/receipts";
+import { CodexAdapter } from "./adapters/codex";
+import { AgyAdapter } from "./adapters/agy";
+import { RelayEngine } from "./engine/relay";
+import { ExternalSyncEngine } from "./engine/sync";
+import { renderAgentHubBase } from "./protocol/bases";
+import {
+  appendToDraftZone,
+  buildWikilink,
+  formatTimestamp,
+  renderInitialInbox,
+  renderNewRoomDocument,
+  renderNewThreadDocument,
+  syncStaleDraftGateHandle,
+} from "./protocol/formatter";
+import { splitFrontmatter, updateFrontmatter } from "./protocol/frontmatter";
+import { findDraftZone, UNCHECKED_DRAFT_GATE_RE } from "./protocol/markdown";
+import { AgentMentionSuggest } from "./ui/mentionSuggest";
+import {
+  createThreadActionBarExtension,
+  refreshThreadWidgetEffect,
+} from "./ui/threadWidget";
+import { FileExplorerStatusDecorator } from "./ui/fileExplorerBadges";
+import {
+  BatchImportSelection,
+  BatchImportThreadsModal,
+  BindThreadNameModal,
+  ContactPickerModal,
+  ExternalThreadPickerModal,
+  NewNamedAgentModal,
+  NewRoomModal,
+  QuickCreateOrBindModal,
+  RenameAgentModal,
+} from "./ui/modals";
+
+interface PersistedPluginData {
+  settings?: Partial<AgentPostSettings>;
+  receipts?: Record<string, ReceiptRecord>;
+}
+
+class ObsidianVaultBridge implements VaultBridge {
+  constructor(private app: App) {}
+
+  getVaultRootPath(): string {
+    const adapter = this.app.vault.adapter;
+    if (adapter instanceof FileSystemAdapter) {
+      return adapter.getBasePath();
+    }
+    return process.cwd();
+  }
+
+  async exists(filePath: string): Promise<boolean> {
+    return Boolean(this.app.vault.getAbstractFileByPath(filePath));
+  }
+
+  async read(filePath: string): Promise<string> {
+    const file = this.app.vault.getAbstractFileByPath(filePath);
+    if (!(file instanceof TFile)) {
+      throw new Error(`文件不存在：${filePath}`);
+    }
+    return this.app.vault.read(file);
+  }
+
+  async create(filePath: string, content: string): Promise<void> {
+    const dir = filePath.includes("/")
+      ? filePath.slice(0, filePath.lastIndexOf("/"))
+      : "";
+    if (dir) await this.ensureFolder(dir);
+    await this.app.vault.create(filePath, content);
+  }
+
+  async modify(filePath: string, content: string): Promise<void> {
+    const file = this.app.vault.getAbstractFileByPath(filePath);
+    if (!(file instanceof TFile)) {
+      throw new Error(`文件不存在：${filePath}`);
+    }
+    await this.app.vault.modify(file, content);
+  }
+
+  async process(filePath: string, fn: (data: string) => string): Promise<string> {
+    const file = this.app.vault.getAbstractFileByPath(filePath);
+    if (!(file instanceof TFile)) {
+      throw new Error(`文件不存在：${filePath}`);
+    }
+    return this.app.vault.process(file, fn);
+  }
+
+  async ensureFolder(folderPath: string): Promise<void> {
+    const normalized = folderPath.replace(/^\/+|\/+$/g, "");
+    if (!normalized) return;
+    const parts = normalized.split("/");
+    let cur = "";
+    for (const part of parts) {
+      cur = cur ? `${cur}/${part}` : part;
+      if (!this.app.vault.getAbstractFileByPath(cur)) {
+        try {
+          await this.app.vault.createFolder(cur);
+        } catch {
+          // Folder may already exist due to concurrent creation
+        }
+      }
+    }
+  }
+
+  async listMarkdownFiles(): Promise<VaultFileStat[]> {
+    return this.app.vault.getMarkdownFiles().map((f) => ({
+      path: f.path,
+      mtime: f.stat.mtime,
+      size: f.stat.size,
+    }));
+  }
+
+  async resolveLinkPath(
+    linkPath: string,
+    sourcePath: string
+  ): Promise<string | null> {
+    const file = this.app.metadataCache.getFirstLinkpathDest(
+      linkPath,
+      sourcePath
+    );
+    return file ? file.path : null;
+  }
+
+  getActiveFilePath(): string | null {
+    return this.app.workspace.getActiveFile()?.path ?? null;
+  }
+}
+
+export default class AgentPostPlugin extends Plugin {
+  settings: AgentPostSettings = { ...DEFAULT_SETTINGS };
+  private vaultBridge!: ObsidianVaultBridge;
+  private contacts!: ContactsRegistry;
+  private receipts!: ReceiptStore;
+  private codexAdapter!: CodexAdapter;
+  private agyAdapter!: AgyAdapter;
+  private relay!: RelayEngine;
+  private syncEngine!: ExternalSyncEngine;
+  private fileExplorerBadges!: FileExplorerStatusDecorator;
+  private statusBarEl!: HTMLElement;
+  private debounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private syncTimerId: number | null = null;
+  private savedReceiptsCache: Record<string, ReceiptRecord> = {};
+  private internalCreates = new Set<string>();
+  private internalRenames = new Set<string>();
+  private recentExternalCreates = new Map<string, number>();
+  private activeStubModalPath: string | null = null;
+  private activeRunListeners = new Set<() => void>();
+
+  async onload(): Promise<void> {
+    await this.loadPluginData();
+
+    this.vaultBridge = new ObsidianVaultBridge(this.app);
+    this.contacts = new ContactsRegistry();
+    this.receipts = new ReceiptStore({
+      load: async () => this.savedReceiptsCache,
+      save: async (recs) => {
+        this.savedReceiptsCache = recs;
+        await this.persistPluginData();
+      },
+    });
+    await this.receipts.init();
+
+    this.codexAdapter = new CodexAdapter(() => this.settings.codexPath);
+    this.agyAdapter = new AgyAdapter(() => this.settings.agyPath);
+
+    const adapters = {
+      codex: this.codexAdapter,
+      agy: this.agyAdapter,
+    };
+
+    this.relay = new RelayEngine(
+      this.vaultBridge,
+      this.contacts,
+      this.receipts,
+      adapters,
+      () => this.settings,
+      {
+        onActiveRunsChange: () => {
+          this.refreshStatusBar();
+          this.refreshActiveEditorWidgets();
+          for (const listener of Array.from(this.activeRunListeners)) {
+            try {
+              listener();
+            } catch {
+              // ignore stale listener
+            }
+          }
+        },
+        onNotice: (msg) => new Notice(msg, 6000),
+        onRegistryUpdated: () => this.refreshStatusBar(),
+      }
+    );
+
+    this.syncEngine = new ExternalSyncEngine(
+      this.vaultBridge,
+      this.contacts,
+      adapters,
+      this.relay,
+      () => this.settings
+    );
+
+    this.fileExplorerBadges = new FileExplorerStatusDecorator(
+      this.app,
+      this.contacts,
+      (fp) => this.relay.getActiveRunForFile(fp),
+      () => this.settings
+    );
+
+    // 1. Settings tab
+    this.addSettingTab(new AgentPostSettingTab(this.app, this));
+
+    // 2. Native `@` autocomplete across the entire Vault
+    this.registerEditorSuggest(new AgentMentionSuggest(this.app, this.contacts));
+
+    // 3. Minimal CM6 footer action bar ONLY on agent-thread / agent-room docs
+    this.registerEditorExtension(
+      createThreadActionBarExtension({
+        getActiveFilePath: () => this.app.workspace.getActiveFile()?.path ?? null,
+        getActiveRun: (fp) => this.relay.getActiveRunForFile(fp),
+        subscribeActiveRuns: (listener) => {
+          this.activeRunListeners.add(listener);
+          return () => this.activeRunListeners.delete(listener);
+        },
+        onTriggerSend: (fp) => void this.confirmAndSendFile(fp),
+        onCancelRun: (fp) => {
+          const stopped = this.relay.cancelAllRunsForFile(fp);
+          if (stopped > 0) new Notice("已停止正在执行的 Agent 任务");
+        },
+        onSwitchTarget: (fp) => this.openSwitchTargetPicker(fp),
+      })
+    );
+
+    // 4. Minimal status bar indicator (click opens Agent Inbox) + left ribbon launcher
+    this.statusBarEl = this.addStatusBarItem();
+    this.statusBarEl.addClass("ap-status-bar");
+    this.statusBarEl.onClickEvent(() => void this.openInbox());
+    this.refreshStatusBar();
+
+    this.addRibbonIcon("mail", "Agent Post：新建或绑定 Agent", () => {
+      this.openQuickLauncher();
+    });
+
+    // 5. Commands
+    this.registerCommands();
+
+    // 6. Vault & workspace lifecycle hooks after layout is ready
+    this.app.workspace.onLayoutReady(async () => {
+      await this.ensureWorkspaceFiles(false);
+      await this.contacts.rebuildFromVault(this.vaultBridge);
+      this.refreshStatusBar();
+
+      const conflicts = this.contacts.getConflicts();
+      if (conflicts.length > 0) {
+        new Notice(
+          `Agent Post 检测到重名 @handle 冲突：${conflicts.map((c) => "@" + c.handle).join(", ")}`,
+          8000
+        );
+      }
+
+      // Intercept clicks on Obsidian Bases' built-in `+ New` button ONLY inside Agent Hub.base
+      // so Bases never creates an empty `未命名.md` or flashes its inline popover card.
+      this.registerDomEvent(
+        document,
+        "mousedown",
+        (evt: MouseEvent) => this.handleBasesNewButtonEvent(evt, false),
+        { capture: true }
+      );
+      this.registerDomEvent(
+        document,
+        "click",
+        (evt: MouseEvent) => this.handleBasesNewButtonEvent(evt, true),
+        { capture: true }
+      );
+
+      // Capture-phase ⌘+Enter / Ctrl+Enter on `window` inside agent-thread / agent-room editors
+      // (Obsidian's HotkeyManager binds Mod+Enter on `window` capture and calls stopPropagation(),
+      // so listening on `window` capture ensures ⌘+Enter reliably fires on Agent docs).
+      this.registerDomEvent(
+        window,
+        "keydown",
+        (evt: KeyboardEvent) => this.handleAgentDocSendHotkey(evt),
+        { capture: true }
+      );
+
+      // Register live vault watchers
+      this.registerEvent(
+        this.app.vault.on("modify", (f) => this.handleVaultModify(f))
+      );
+      this.registerEvent(
+        this.app.vault.on("create", (f) => this.handleVaultCreate(f))
+      );
+      this.registerEvent(
+        this.app.vault.on("delete", (f) => {
+          this.contacts.removeFile(f.path);
+          this.refreshStatusBar();
+        })
+      );
+      this.registerEvent(
+        this.app.vault.on("rename", async (f, oldPath) => {
+          this.contacts.removeFile(oldPath);
+          if (f instanceof TFile && f.extension === "md") {
+            const isInternal = this.internalRenames.has(f.path);
+            let content = await this.app.vault.read(f);
+            const { data } = splitFrontmatter(content);
+            const newStem = f.basename.trim();
+            const inThreadsFolder = f.path.startsWith(
+              `${this.settings.threadsFolder}/`
+            );
+            if (
+              !isInternal &&
+              inThreadsFolder &&
+              data.type === "agent-thread" &&
+              newStem &&
+              typeof data.handle === "string" &&
+              data.handle.trim() !== newStem
+            ) {
+              const oldHandleLower = data.handle.trim().toLowerCase();
+              const conflict = this.contacts.resolve(newStem);
+              if (!conflict || conflict.isBuiltin || conflict.filePath === f.path) {
+                const knownWithoutOld = this.contacts.getKnownHandlesSet();
+                knownWithoutOld.delete(oldHandleLower);
+                await this.vaultBridge.process(f.path, (doc) => {
+                  const updatedFm = updateFrontmatter(doc, { handle: newStem });
+                  return syncStaleDraftGateHandle(updatedFm, knownWithoutOld);
+                });
+                content = await this.vaultBridge.read(f.path);
+              }
+            }
+            this.contacts.upsertFromDocument(f.path, content);
+          }
+          this.refreshStatusBar();
+        })
+      );
+      this.registerEvent(
+        this.app.workspace.on("file-menu", (menu, file) => {
+          if (!(file instanceof TFile) || file.extension !== "md") return;
+          const contact = this.contacts.getByFilePath(file.path);
+          if (!contact) return;
+          menu.addItem((item) =>
+            item
+              .setTitle(`重命名 Agent (@${contact.handle})`)
+              .setIcon("pencil")
+              .onClick(() => this.openRenameAgentModal(file, contact.handle))
+          );
+        })
+      );
+      this.registerEvent(
+        this.app.metadataCache.on("changed", (file) => {
+          if (file instanceof TFile && file.extension === "md") {
+            const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
+            if (fm?.type === "agent-thread" || fm?.type === "agent-room") {
+              this.fileExplorerBadges.scheduleRefresh();
+            }
+          }
+        })
+      );
+      this.registerEvent(
+        this.app.workspace.on("layout-change", () => {
+          this.fileExplorerBadges.scheduleRefresh();
+        })
+      );
+      this.registerEvent(
+        this.app.workspace.on("file-open", (file) => {
+          if (file) {
+            void this.markOpenedThreadAsRead(file);
+            void this.maybeScrollAgentDocToBottom(file);
+          }
+        })
+      );
+
+      this.fileExplorerBadges.refresh();
+
+      // Sync any stale bottom checkbox handles after renames, then process pending triggers
+      await this.syncAllStaleDraftGateHandles();
+      void this.relay.processAllPendingFiles();
+      this.restartSyncTimer();
+    });
+  }
+
+  onunload(): void {
+    this.fileExplorerBadges?.destroy();
+    for (const t of this.debounceTimers.values()) {
+      clearTimeout(t);
+    }
+    this.debounceTimers.clear();
+    if (this.syncTimerId !== null) {
+      window.clearInterval(this.syncTimerId);
+      this.syncTimerId = null;
+    }
+    for (const run of this.relay.getActiveRuns()) {
+      run.abortController.abort();
+    }
+  }
+
+  async detectRuntimes(): Promise<RuntimeStatus[]> {
+    return Promise.all([
+      this.codexAdapter.detectRuntime(),
+      this.agyAdapter.detectRuntime(),
+    ]);
+  }
+
+  async ensureWorkspaceFiles(forceResetBase: boolean): Promise<void> {
+    await this.vaultBridge.ensureFolder(this.settings.threadsFolder);
+    await this.vaultBridge.ensureFolder(this.settings.roomsFolder);
+
+    if (forceResetBase || !(await this.vaultBridge.exists(this.settings.basePath))) {
+      const baseContent = renderAgentHubBase();
+      if (await this.vaultBridge.exists(this.settings.basePath)) {
+        await this.vaultBridge.modify(this.settings.basePath, baseContent);
+      } else {
+        await this.vaultBridge.create(this.settings.basePath, baseContent);
+      }
+    }
+
+    if (!(await this.vaultBridge.exists(this.settings.inboxPath))) {
+      await this.vaultBridge.create(
+        this.settings.inboxPath,
+        renderInitialInbox(this.settings.basePath)
+      );
+    }
+  }
+
+  restartSyncTimer(): void {
+    if (this.syncTimerId !== null) {
+      window.clearInterval(this.syncTimerId);
+      this.syncTimerId = null;
+    }
+    const sec = this.settings.externalSyncIntervalSec;
+    if (sec > 0) {
+      this.syncTimerId = window.setInterval(() => {
+        void this.syncEngine.syncBoundThreads().then((n) => {
+          if (n > 0) this.refreshStatusBar();
+        });
+      }, Math.max(15, sec) * 1000);
+      this.registerInterval(this.syncTimerId);
+    }
+  }
+
+  refreshStatusBar(): void {
+    this.fileExplorerBadges?.scheduleRefresh();
+    if (!this.statusBarEl) return;
+    if (this.settings.paused) {
+      this.statusBarEl.setText("⏸ Agent Post 已暂停");
+      return;
+    }
+    const counts = this.contacts.getStatusCounts();
+    const activeRuns = this.relay.getActiveRuns().length;
+    const parts: string[] = [];
+    if (counts.unread > 0) parts.push(`📬 ${counts.unread} 未读`);
+    if (counts.waiting > 0) parts.push(`🚦 ${counts.waiting} 待放行`);
+    if (activeRuns > 0) parts.push(`⏳ ${activeRuns} 运行中`);
+    if (counts.error > 0) parts.push(`⚠️ ${counts.error} 异常`);
+    const conflicts = this.contacts.getConflicts().length;
+    if (conflicts > 0) parts.push(`❗ ${conflicts} 重名`);
+
+    this.statusBarEl.setText(
+      parts.length > 0 ? parts.join(" · ") : "📬 Agent Post"
+    );
+  }
+
+  private refreshActiveEditorWidgets(): void {
+    const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+    if (!view) return;
+    // Trigger StateField rebuild cleanly without modifying document text
+    const cm = (view.editor as unknown as { cm?: { dispatch: (tr: unknown) => void } }).cm;
+    try {
+      cm?.dispatch({ effects: refreshThreadWidgetEffect.of() });
+    } catch {
+      // ignore if editor is closing
+    }
+  }
+
+  private openQuickLauncher(stubFile?: TFile): void {
+    const cleanupStub = async () => {
+      if (!stubFile) return;
+      try {
+        if (this.app.vault.getAbstractFileByPath(stubFile.path) instanceof TFile) {
+          const cur = await this.app.vault.read(stubFile);
+          if (isBasesEmptyStub(cur)) {
+            await this.app.vault.trash(stubFile, false);
+          }
+        }
+      } catch {
+        // ignore if already removed
+      } finally {
+        if (this.activeStubModalPath === stubFile.path) {
+          this.activeStubModalPath = null;
+        }
+      }
+    };
+
+    new QuickCreateOrBindModal(
+      this.app,
+      (choice) => {
+        void cleanupStub();
+        if (choice === "bind-external") {
+          void this.openBindExternalFlow();
+        } else if (choice === "batch-import") {
+          void this.openBatchImportFlow();
+        } else if (choice === "new-thread") {
+          this.openNewThreadModal();
+        } else if (choice === "new-room") {
+          this.openNewRoomModal();
+        }
+      },
+      () => {
+        void cleanupStub();
+      }
+    ).open();
+  }
+
+  private openNewThreadModal(): void {
+    new NewNamedAgentModal(
+      this.app,
+      this.settings.defaultProvider,
+      async (res) => {
+        await this.createNamedAgentFile(res);
+      }
+    ).open();
+  }
+
+  private openNewRoomModal(): void {
+    new NewRoomModal(
+      this.app,
+      this.contacts.listAll(true),
+      async ({ title, participants, autoBounded }) => {
+        await this.vaultBridge.ensureFolder(this.settings.roomsFolder);
+        const safeName = title.replace(/[\\/:*?"<>|]/g, "-");
+        const path = `${this.settings.roomsFolder}/${safeName}.md`;
+        const content = renderNewRoomDocument({
+          title,
+          participants,
+          relayMode: autoBounded ? "auto-bounded" : "human-gated",
+          maxHops: this.settings.defaultAutoRelayMaxHops,
+        });
+        this.internalCreates.add(path);
+        try {
+          await this.vaultBridge.create(path, content);
+        } finally {
+          setTimeout(() => this.internalCreates.delete(path), 3000);
+        }
+        await this.openFile(path);
+      }
+    ).open();
+  }
+
+  private async openBindExternalFlow(): Promise<void> {
+    const merged = await this.fetchMergedExternalThreads();
+    if (merged.length === 0) return;
+    new ExternalThreadPickerModal(this.app, merged, (chosen) => {
+      new BindThreadNameModal(this.app, chosen, async (opts) => {
+        await this.bindExternalThread(chosen, opts);
+      }).open();
+    }).open();
+  }
+
+  private async openBatchImportFlow(): Promise<void> {
+    const merged = await this.fetchMergedExternalThreads();
+    if (merged.length === 0) return;
+
+    const existingThreadMap = new Map<string, string>();
+    const existingHandles = new Set<string>(["codex", "agy", "antigravity"]);
+    for (const c of this.contacts.listAll(false)) {
+      if (c.threadId) existingThreadMap.set(c.threadId, c.handle);
+      existingHandles.add(c.handle.toLowerCase());
+      for (const a of c.aliases) existingHandles.add(a.toLowerCase());
+    }
+
+    new BatchImportThreadsModal(
+      this.app,
+      merged,
+      existingThreadMap,
+      existingHandles,
+      async (selections, syncMode) => {
+        await this.batchImportExternalThreads(selections, syncMode);
+      }
+    ).open();
+  }
+
+  private async fetchMergedExternalThreads() {
+    new Notice("正在读取本机 Codex 与 Antigravity 外部会话...");
+    const [codexThreads, agyThreads] = await Promise.all([
+      this.codexAdapter.listExternalThreads(300).catch(() => []),
+      this.agyAdapter.listExternalThreads(300).catch(() => []),
+    ]);
+    const merged = [...codexThreads, ...agyThreads].sort(
+      (a, b) => b.updatedAt - a.updatedAt
+    );
+    if (merged.length === 0) {
+      new Notice("未检测到本机外部会话，请先在设置中检查 Codex / AGY 路径。");
+    }
+    return merged;
+  }
+
+  private async batchImportExternalThreads(
+    selections: BatchImportSelection[],
+    syncMode: "append_from_now" | "recent" | "full"
+  ): Promise<void> {
+    await this.vaultBridge.ensureFolder(this.settings.threadsFolder);
+    let imported = 0;
+    const skipped: string[] = [];
+
+    for (const { summary, handle } of selections) {
+      const ok = await this.bindExternalThread(
+        summary,
+        {
+          handle,
+          description: summary.title.slice(0, 60),
+          aliases: [],
+          syncMode,
+        },
+        { openAfter: false, silentNotice: true }
+      );
+      if (ok) imported++;
+      else skipped.push(`@${handle}`);
+    }
+
+    this.refreshStatusBar();
+    await this.ensureWorkspaceFiles(false);
+    await this.openFile(this.settings.basePath);
+
+    const suffix = skipped.length > 0 ? `（跳过 ${skipped.length} 条：${skipped.join(", ")}）` : "";
+    new Notice(`已批量导入 ${imported} 条会话到 Agent 通讯录${suffix}`, 6000);
+  }
+
+  private registerCommands(): void {
+    this.addCommand({
+      id: "confirm-and-send-draft",
+      name: "确认并发送当前会话草稿 (Confirm & Send Draft)",
+      editorCheckCallback: (checking, _editor, ctx) => {
+        const file = ctx.file;
+        if (!file) return false;
+        const cache = this.app.metadataCache.getFileCache(file);
+        const docType = cache?.frontmatter?.type;
+        if (docType !== "agent-thread" && docType !== "agent-room") {
+          return false;
+        }
+        if (!checking) {
+          void this.confirmAndSendFile(file.path);
+        }
+        return true;
+      },
+    });
+
+    this.addCommand({
+      id: "new-named-agent-thread",
+      name: "新建命名 Agent 会话 (New Named Agent Thread)",
+      callback: () => this.openNewThreadModal(),
+    });
+
+    this.addCommand({
+      id: "bind-external-thread",
+      name: "绑定外部 Codex / Antigravity 会话为命名 Agent (Bind External Thread)",
+      callback: () => void this.openBindExternalFlow(),
+    });
+
+    this.addCommand({
+      id: "batch-import-external-threads",
+      name: "批量导入外部 Codex / Antigravity 会话 (Batch Import Threads)",
+      callback: () => void this.openBatchImportFlow(),
+    });
+
+    this.addCommand({
+      id: "rename-current-agent",
+      name: "重命名当前 Agent (@handle 与文件名联动) (Rename Agent)",
+      checkCallback: (checking) => {
+        const file = this.app.workspace.getActiveFile();
+        if (!file) return false;
+        const contact = this.contacts.getByFilePath(file.path);
+        if (!contact) return false;
+        if (!checking) {
+          this.openRenameAgentModal(file, contact.handle);
+        }
+        return true;
+      },
+    });
+
+    this.addCommand({
+      id: "rebind-current-thread",
+      name: "换绑当前 Agent 的底层外部会话 (Rebind Thread)",
+      checkCallback: (checking) => {
+        const file = this.app.workspace.getActiveFile();
+        if (!file) return false;
+        const contact = this.contacts.getByFilePath(file.path);
+        if (!contact) return false;
+        if (!checking) {
+          void (async () => {
+            const [codexThreads, agyThreads] = await Promise.all([
+              this.codexAdapter.listExternalThreads(80).catch(() => []),
+              this.agyAdapter.listExternalThreads(80).catch(() => []),
+            ]);
+            const merged = [...codexThreads, ...agyThreads].sort(
+              (a, b) => b.updatedAt - a.updatedAt
+            );
+            new ExternalThreadPickerModal(this.app, merged, async (chosen) => {
+              await this.vaultBridge.process(file.path, (doc) =>
+                updateFrontmatter(doc, {
+                  provider: chosen.provider,
+                  thread_id: chosen.externalId,
+                  app_source: chosen.provider === "agy" ? chosen.appSource ?? "cli" : undefined,
+                  updated: formatTimestamp(),
+                })
+              );
+              this.contacts.upsertFromDocument(
+                file.path,
+                await this.vaultBridge.read(file.path)
+              );
+              new Notice(
+                `已将 @${contact.handle} 换绑至 ${chosen.provider} (${chosen.externalId.slice(0, 10)}…)`
+              );
+            }).open();
+          })();
+        }
+        return true;
+      },
+    });
+
+    this.addCommand({
+      id: "new-multi-agent-room",
+      name: "新建多 Agent 共享讨论室 (New Multi-Agent Room)",
+      callback: () => this.openNewRoomModal(),
+    });
+
+    this.addCommand({
+      id: "send-selection-to-agent",
+      name: "将选中内容投递到指定 @Agent 草稿区 (Send Selection to Agent)",
+      editorCallback: (editor: Editor, ctx) => {
+        const selection = editor.getSelection().trim();
+        if (!selection) {
+          new Notice("请先选中一段文本");
+          return;
+        }
+        const sourcePath = ctx.file?.path;
+        const contacts = this.contacts.listAll(false);
+        if (contacts.length === 0) {
+          new Notice("通讯录里尚无命名 Agent，请先新建或绑定一个 Agent 会话。");
+          return;
+        }
+        new ContactPickerModal(
+          this.app,
+          contacts,
+          "选择要投递到的 @Agent 会话...",
+          async (contact) => {
+            const quoted = selection
+              .split(/\r?\n/)
+              .map((l) => `> ${l}`)
+              .join("\n");
+            const header = sourcePath
+              ? `来自 ${buildWikilink(sourcePath)}：\n\n`
+              : "";
+            await this.vaultBridge.process(contact.filePath, (doc) =>
+              appendToDraftZone(doc, `${header}${quoted}`, `@${contact.handle}`)
+            );
+            await this.openFile(contact.filePath);
+            new Notice(`已投递到 @${contact.handle} 草稿区，补充想法后勾选发送`);
+          }
+        ).open();
+      },
+    });
+
+    this.addCommand({
+      id: "switch-draft-target",
+      name: "切换当前草稿的发送目标 @Agent (Switch Draft Target)",
+      checkCallback: (checking) => {
+        const file = this.app.workspace.getActiveFile();
+        if (!file) return false;
+        const cache = this.app.metadataCache.getFileCache(file);
+        const docType = cache?.frontmatter?.type;
+        if (docType !== "agent-thread" && docType !== "agent-room") return false;
+        if (!checking) {
+          this.openSwitchTargetPicker(file.path);
+        }
+        return true;
+      },
+    });
+
+    this.addCommand({
+      id: "sync-external-threads",
+      name: "立即同步已绑定的外部会话 (Sync Bound External Threads)",
+      callback: async () => {
+        const n = await this.syncEngine.syncBoundThreads();
+        this.refreshStatusBar();
+        new Notice(n > 0 ? `已从外部会话同步追加 ${n} 条新消息` : "所有已绑定会话均为最新");
+      },
+    });
+
+    this.addCommand({
+      id: "scan-pending-triggers",
+      name: "立即扫描全库待处理复选框 (Scan Vault for Pending Triggers)",
+      callback: async () => {
+        const n = await this.relay.processAllPendingFiles();
+        this.refreshStatusBar();
+        new Notice(n > 0 ? `已触发处理 ${n} 条待执行请求` : "未发现新的待处理复选框");
+      },
+    });
+
+    this.addCommand({
+      id: "open-agent-inbox",
+      name: "打开 Agent 收件箱 (Open Agent Inbox)",
+      callback: () => void this.openInbox(),
+    });
+
+    this.addCommand({
+      id: "open-agent-hub-base",
+      name: "打开 Agent 通讯录与总览表 (Open Agent Hub.base)",
+      callback: async () => {
+        await this.ensureWorkspaceFiles(false);
+        await this.openFile(this.settings.basePath);
+      },
+    });
+
+    this.addCommand({
+      id: "toggle-global-pause",
+      name: "暂停 / 恢复全部自动派发 (Toggle Pause)",
+      callback: async () => {
+        this.settings.paused = !this.settings.paused;
+        await this.saveSettings();
+        this.refreshStatusBar();
+        new Notice(this.settings.paused ? "⏸ Agent Post 已暂停" : "▶️ Agent Post 已恢复运行");
+      },
+    });
+
+    this.addCommand({
+      id: "steer-active-run",
+      name: "中途纠偏当前运行中的 Agent (Steer Active Run)",
+      callback: () => {
+        const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+        const file = view?.file;
+        if (!view || !file || !this.relay.getActiveRunForFile(file.path)) {
+          new Notice("当前文档没有正在运行的 Agent 任务");
+          return;
+        }
+        this.focusBottomDraftLine(file.path);
+        new Notice("请在底部 `## @me` 写纠偏内容（支持贴图/双链），按 ⌘+Enter 发送", 3000);
+      },
+    });
+
+    this.addCommand({
+      id: "cancel-active-run",
+      name: "停止当前文档运行中的 Agent (Cancel Active Run)",
+      callback: () => {
+        const file = this.app.workspace.getActiveFile();
+        if (!file) return;
+        const n = this.relay.cancelAllRunsForFile(file.path);
+        new Notice(n > 0 ? "已发送中止信号" : "当前文档没有正在执行的 Agent 任务");
+      },
+    });
+  }
+
+  private focusBottomDraftLine(filePath: string): void {
+    const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+    if (!view || view.file?.path !== filePath || view.getMode() === "preview") {
+      return;
+    }
+    const editor = view.editor;
+    const draft = findDraftZone(editor.getValue());
+    if (!draft) return;
+    const lastLine = editor.lastLine();
+    const cursorLine =
+      draft.headingLine + 2 < draft.gateLine
+        ? draft.headingLine + 2
+        : Math.min(lastLine, draft.headingLine + 1);
+    editor.setCursor({ line: cursorLine, ch: editor.getLine(cursorLine).length });
+    editor.focus();
+  }
+
+  private async confirmAndSendFile(filePath: string): Promise<void> {
+    if (!(await this.vaultBridge.exists(filePath))) return;
+    // Flush any unsaved editor buffer immediately so fast typing + ⌘+Enter never reads stale disk content
+    const activeView = this.app.workspace.getActiveViewOfType(MarkdownView);
+    if (activeView?.file?.path === filePath) {
+      await activeView.save();
+    }
+    const content = await this.vaultBridge.read(filePath);
+    const draft = findDraftZone(content);
+    if (!draft) {
+      new Notice("未在文档底部找到 `## @me` 草稿区与发送复选框");
+      return;
+    }
+    if (!draft.draftText) {
+      const isRunning = Boolean(this.relay.getActiveRunForFile(filePath));
+      new Notice(
+        isRunning
+          ? "请在底部 `## @me` 写下中途纠偏内容（支持贴图/双链）再按 ⌘+Enter"
+          : "草稿区为空，请先写下你的追问再发送"
+      );
+      this.focusBottomDraftLine(filePath);
+      return;
+    }
+
+    if (!draft.checked) {
+      await this.vaultBridge.process(filePath, (doc) => {
+        const lines = doc.split(/\r?\n/);
+        const d = findDraftZone(doc);
+        if (!d) return doc;
+        lines[d.gateLine] = lines[d.gateLine].replace(/\[ \]/, "[x]");
+        return lines.join("\n");
+      });
+    }
+
+    // Dispatch immediately without waiting for debounce; move cursor to fresh `## @me` once committed
+    this.clearDebounce(filePath);
+    const runPromise = this.relay.processFile(filePath);
+    window.setTimeout(() => this.focusBottomDraftLine(filePath), 140);
+    await runPromise;
+  }
+
+  private openSwitchTargetPicker(filePath: string): void {
+    new ContactPickerModal(
+      this.app,
+      this.contacts.listAll(true),
+      "选择本轮发送目标 @Agent...",
+      async (contact) => {
+        await this.vaultBridge.process(filePath, (doc) => {
+          const lines = doc.split(/\r?\n/);
+          for (let i = lines.length - 1; i >= 0; i--) {
+            if (UNCHECKED_DRAFT_GATE_RE.test(lines[i])) {
+              lines[i] = `- [ ] 发送给 @${contact.handle}`;
+              return lines.join("\n");
+            }
+          }
+          return doc;
+        });
+        new Notice(`本轮发送目标已切换为 @${contact.handle}`);
+      }
+    ).open();
+  }
+
+  private async createNamedAgentFile(res: {
+    handle: string;
+    provider: ProviderId;
+    description: string;
+    aliases: string[];
+  }): Promise<void> {
+    const existing = this.contacts.resolve(res.handle);
+    if (existing && !existing.isBuiltin) {
+      new Notice(`通讯录中已存在 @${res.handle}（位于 ${existing.filePath}）`);
+      return;
+    }
+
+    await this.vaultBridge.ensureFolder(this.settings.threadsFolder);
+    const safeName = res.handle.replace(/[\\/:*?"<>|]/g, "-");
+    const filePath = `${this.settings.threadsFolder}/${safeName}.md`;
+    const content = renderNewThreadDocument({
+      handle: res.handle,
+      provider: res.provider,
+      description: res.description,
+      aliases: res.aliases,
+      origin: "obsidian",
+    });
+    this.internalCreates.add(filePath);
+    try {
+      await this.vaultBridge.create(filePath, content);
+    } finally {
+      setTimeout(() => this.internalCreates.delete(filePath), 3000);
+    }
+    this.contacts.upsertFromDocument(filePath, content);
+    this.refreshStatusBar();
+    await this.openFile(filePath);
+    new Notice(`已创建 @${res.handle} (${res.provider})，在文末写下首轮提问并勾选发送即可`);
+  }
+
+  private async bindExternalThread(
+    summary: {
+      provider: ProviderId;
+      externalId: string;
+      title: string;
+      preview: string;
+      updatedAt: number;
+      appSource?: "cli" | "desktop-app";
+      rolloutPath?: string;
+      transcriptPath?: string;
+    },
+    opts: {
+      handle: string;
+      description: string;
+      aliases: string[];
+      syncMode: "append_from_now" | "recent" | "full";
+    },
+    uiOpts: { openAfter?: boolean; silentNotice?: boolean } = {}
+  ): Promise<boolean> {
+    const existing = this.contacts.resolve(opts.handle);
+    if (existing && !existing.isBuiltin) {
+      if (!uiOpts.silentNotice) {
+        new Notice(`通讯录中已存在 @${opts.handle}，请换一个名称或先解绑原文件。`);
+      }
+      return false;
+    }
+
+    const adapter =
+      summary.provider === "codex" ? this.codexAdapter : this.agyAdapter;
+    const limit =
+      opts.syncMode === "full" ? 40 : opts.syncMode === "recent" ? 10 : 0;
+
+    let initialHistory: Awaited<ReturnType<typeof adapter.fetchExternalTurns>> =
+      [];
+    let lastSyncedTurn = "";
+    try {
+      const recent = await adapter.fetchExternalTurns(
+        summary,
+        undefined,
+        Math.max(1, limit)
+      );
+      if (recent.length > 0) {
+        lastSyncedTurn = recent[recent.length - 1].id;
+        if (limit > 0) initialHistory = recent;
+      }
+    } catch {
+      // Proceed even if initial history read fails
+    }
+
+    await this.vaultBridge.ensureFolder(this.settings.threadsFolder);
+    const safeName = opts.handle.replace(/[\\/:*?"<>|]/g, "-");
+    const filePath = `${this.settings.threadsFolder}/${safeName}.md`;
+    const content = renderNewThreadDocument({
+      handle: opts.handle,
+      provider: summary.provider,
+      threadId: summary.externalId,
+      origin: "external",
+      appSource: summary.appSource,
+      description: opts.description,
+      aliases: opts.aliases,
+      syncMode: opts.syncMode,
+      initialHistory,
+      lastSyncedTurn,
+    });
+
+    if (await this.vaultBridge.exists(filePath)) {
+      if (!uiOpts.silentNotice) {
+        new Notice(`文件已存在：${filePath}`);
+      }
+      return false;
+    }
+
+    this.internalCreates.add(filePath);
+    try {
+      await this.vaultBridge.create(filePath, content);
+    } finally {
+      setTimeout(() => this.internalCreates.delete(filePath), 3000);
+    }
+    this.contacts.upsertFromDocument(filePath, content);
+    this.refreshStatusBar();
+    if (uiOpts.openAfter !== false) {
+      await this.openFile(filePath);
+    }
+    if (!uiOpts.silentNotice) {
+      new Notice(
+        `已绑定 @${opts.handle} → ${summary.provider} (${summary.externalId.slice(0, 10)}…)`
+      );
+    }
+    return true;
+  }
+
+  private handleVaultCreate(file: TAbstractFile): void {
+    if (!(file instanceof TFile) || file.extension !== "md") return;
+    if (!this.internalCreates.has(file.path)) {
+      this.recentExternalCreates.set(file.path, Date.now());
+    }
+    void this.app.vault.read(file).then((content) => {
+      this.contacts.upsertFromDocument(file.path, content);
+      this.refreshStatusBar();
+      this.maybeInterceptBasesStub(file, content);
+    });
+  }
+
+  private handleVaultModify(file: TAbstractFile): void {
+    if (!(file instanceof TFile) || file.extension !== "md") return;
+    const fp = file.path;
+
+    // Intercept Obsidian Bases' `+ New` stub right after Bases injects `type: agent-thread`
+    const createdAt = this.recentExternalCreates.get(fp);
+    if (createdAt && Date.now() - createdAt < 4000) {
+      void this.app.vault.read(file).then((content) => {
+        this.maybeInterceptBasesStub(file, content);
+      });
+    }
+
+    this.clearDebounce(fp);
+    const timer = setTimeout(() => {
+      this.debounceTimers.delete(fp);
+      if (fp === this.settings.inboxPath) {
+        void this.syncEngine.syncReadReceiptsFromInbox().then((n) => {
+          if (n > 0) this.refreshStatusBar();
+        });
+        return;
+      }
+      void (async () => {
+        const activePath = await this.syncSingleStaleDraftGate(fp);
+        await this.relay.processFile(activePath);
+        this.refreshStatusBar();
+      })();
+    }, Math.max(250, this.settings.debounceMs));
+
+    this.debounceTimers.set(fp, timer);
+  }
+
+  private openRenameAgentModal(file: TFile, currentHandle: string): void {
+    new RenameAgentModal(this.app, currentHandle, async (newHandle) => {
+      await this.renameAgentFileAndHandle(file, newHandle);
+    }).open();
+  }
+
+  private async renameAgentFileAndHandle(
+    file: TFile,
+    newHandle: string
+  ): Promise<string> {
+    const existing = this.contacts.resolve(newHandle);
+    if (existing && !existing.isBuiltin && existing.filePath !== file.path) {
+      new Notice(`通讯录中已存在 @${newHandle}，请换一个名称。`);
+      return file.path;
+    }
+
+    const oldPath = file.path;
+    const parentDir = oldPath.includes("/")
+      ? oldPath.slice(0, oldPath.lastIndexOf("/"))
+      : this.settings.threadsFolder;
+    const safeName = newHandle.replace(/[\\/:*?"<>|]/g, "-");
+    const targetPath = parentDir ? `${parentDir}/${safeName}.md` : `${safeName}.md`;
+
+    // 1. Update frontmatter handle + bottom checkbox gate first
+    const oldContact = this.contacts.getByFilePath(oldPath);
+    const knownWithoutOld = this.contacts.getKnownHandlesSet();
+    if (oldContact) {
+      knownWithoutOld.delete(oldContact.handle.toLowerCase());
+    }
+    await this.vaultBridge.process(oldPath, (doc) => {
+      const updated = updateFrontmatter(doc, { handle: newHandle });
+      return syncStaleDraftGateHandle(updated, knownWithoutOld);
+    });
+
+    // 2. Rename file via Obsidian fileManager (auto-updates all [[wikilinks]] & ![[embeds]] across Vault)
+    let finalPath = oldPath;
+    if (targetPath !== oldPath && !(await this.vaultBridge.exists(targetPath))) {
+      this.internalRenames.add(targetPath);
+      try {
+        await this.app.fileManager.renameFile(file, targetPath);
+        finalPath = targetPath;
+      } finally {
+        setTimeout(() => this.internalRenames.delete(targetPath), 3000);
+      }
+    }
+
+    this.contacts.removeFile(oldPath);
+    if (await this.vaultBridge.exists(finalPath)) {
+      this.contacts.upsertFromDocument(
+        finalPath,
+        await this.vaultBridge.read(finalPath)
+      );
+    }
+    this.refreshStatusBar();
+    new Notice(`已重命名为 @${newHandle}（文件名与引用链接已同步更新）`);
+    return finalPath;
+  }
+
+  private async syncSingleStaleDraftGate(filePath: string): Promise<string> {
+    if (!(await this.vaultBridge.exists(filePath))) return filePath;
+    const prevContact = this.contacts.getByFilePath(filePath);
+    const content = await this.vaultBridge.read(filePath);
+    const { data } = splitFrontmatter(content);
+    if (data.type !== "agent-thread") return filePath;
+
+    const newHandle =
+      typeof data.handle === "string" ? data.handle.trim().replace(/^@+/, "") : "";
+
+    this.contacts.upsertFromDocument(filePath, content);
+    const known = this.contacts.getKnownHandlesSet();
+    const synced = syncStaleDraftGateHandle(content, known);
+    if (synced !== content) {
+      await this.vaultBridge.process(filePath, (doc) =>
+        syncStaleDraftGateHandle(doc, this.contacts.getKnownHandlesSet())
+      );
+    }
+
+    // Direction B: if user edited `handle:` in frontmatter of a Threads/ file, auto-rename the .md file too
+    if (
+      prevContact &&
+      newHandle &&
+      prevContact.handle !== newHandle &&
+      filePath.startsWith(`${this.settings.threadsFolder}/`) &&
+      !this.internalRenames.has(filePath)
+    ) {
+      const safeName = newHandle.replace(/[\\/:*?"<>|]/g, "-");
+      const targetPath = `${this.settings.threadsFolder}/${safeName}.md`;
+      const absFile = this.app.vault.getAbstractFileByPath(filePath);
+      if (
+        absFile instanceof TFile &&
+        targetPath !== filePath &&
+        !(await this.vaultBridge.exists(targetPath))
+      ) {
+        this.internalRenames.add(targetPath);
+        try {
+          await this.app.fileManager.renameFile(absFile, targetPath);
+          this.contacts.removeFile(filePath);
+          this.contacts.upsertFromDocument(
+            targetPath,
+            await this.vaultBridge.read(targetPath)
+          );
+          return targetPath;
+        } finally {
+          setTimeout(() => this.internalRenames.delete(targetPath), 3000);
+        }
+      }
+    }
+
+    return filePath;
+  }
+
+  private async syncAllStaleDraftGateHandles(): Promise<void> {
+    const known = this.contacts.getKnownHandlesSet();
+    for (const c of this.contacts.listAll(false)) {
+      if (!c.filePath || !(await this.vaultBridge.exists(c.filePath))) continue;
+      const content = await this.vaultBridge.read(c.filePath);
+      const synced = syncStaleDraftGateHandle(content, known);
+      if (synced !== content) {
+        await this.vaultBridge.process(c.filePath, (doc) =>
+          syncStaleDraftGateHandle(doc, this.contacts.getKnownHandlesSet())
+        );
+      }
+    }
+  }
+
+  private maybeInterceptBasesStub(file: TFile, content: string): void {
+    if (this.internalCreates.has(file.path)) return;
+    if (this.activeStubModalPath === file.path) return;
+    const createdAt = this.recentExternalCreates.get(file.path);
+    if (!createdAt || Date.now() - createdAt > 4000) return;
+    if (!this.isAgentHubOpen()) return;
+
+    if (isBasesEmptyStub(content)) {
+      this.recentExternalCreates.delete(file.path);
+      this.activeStubModalPath = file.path;
+      this.openQuickLauncher(file);
+    }
+  }
+
+  private handleAgentDocSendHotkey(evt: KeyboardEvent): void {
+    if (evt.key !== "Enter") return;
+    if (!(evt.metaKey || evt.ctrlKey) || evt.altKey || evt.shiftKey) return;
+    if (evt.isComposing) return;
+
+    const target = evt.target;
+    if (!(target instanceof HTMLElement) || !target.closest(".cm-editor")) return;
+
+    const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+    const file = view?.file;
+    if (!view || !file) return;
+    if (!view.containerEl.contains(target)) return;
+
+    const cache = this.app.metadataCache.getFileCache(file);
+    let docType = cache?.frontmatter?.type;
+    if (!docType) {
+      const head = view.editor.getValue().slice(0, 600);
+      if (head.includes("type: agent-thread")) docType = "agent-thread";
+      else if (head.includes("type: agent-room")) docType = "agent-room";
+    }
+    if (docType !== "agent-thread" && docType !== "agent-room") return;
+
+    evt.preventDefault();
+    evt.stopPropagation();
+    evt.stopImmediatePropagation();
+    void this.confirmAndSendFile(file.path);
+  }
+
+  private handleBasesNewButtonEvent(evt: MouseEvent, openModal: boolean): void {
+    const target = evt.target;
+    if (!(target instanceof HTMLElement)) return;
+    const btn = target.closest(".bases-toolbar-new-item-menu");
+    if (!(btn instanceof HTMLElement)) return;
+    if (!this.isElementInsideAgentHubLeaf(btn)) return;
+
+    evt.preventDefault();
+    evt.stopPropagation();
+    evt.stopImmediatePropagation();
+
+    if (openModal) {
+      this.openQuickLauncher();
+    }
+  }
+
+  private isElementInsideAgentHubLeaf(el: HTMLElement): boolean {
+    let inside = false;
+    this.app.workspace.iterateAllLeaves((leaf) => {
+      const state = leaf.getViewState();
+      const file = (state.state as Record<string, unknown> | undefined)?.file;
+      if (file === this.settings.basePath && leaf.view.containerEl.contains(el)) {
+        inside = true;
+      }
+    });
+    return inside;
+  }
+
+  private isAgentHubOpen(): boolean {
+    const active = this.app.workspace.getActiveFile();
+    if (active?.path === this.settings.basePath) return true;
+    let found = false;
+    this.app.workspace.iterateAllLeaves((leaf) => {
+      const state = leaf.getViewState();
+      if (
+        state.state &&
+        (state.state as Record<string, unknown>).file === this.settings.basePath
+      ) {
+        found = true;
+      }
+    });
+    return found;
+  }
+
+  private clearDebounce(filePath: string): void {
+    const existing = this.debounceTimers.get(filePath);
+    if (existing) {
+      clearTimeout(existing);
+      this.debounceTimers.delete(filePath);
+    }
+  }
+
+  private async maybeScrollAgentDocToBottom(file: TFile): Promise<void> {
+    if (file.extension !== "md") return;
+    const cache = this.app.metadataCache.getFileCache(file);
+    let docType = cache?.frontmatter?.type;
+    if (!docType) {
+      const content = await this.app.vault.read(file);
+      const { data } = splitFrontmatter(content);
+      docType = data.type;
+    }
+    if (docType !== "agent-thread" && docType !== "agent-room") return;
+
+    const BOTTOM_MARGIN = 44;
+    let userInterrupted = false;
+    let boundScroller: HTMLElement | null = null;
+    const timers: number[] = [];
+
+    const markInterrupted = () => {
+      userInterrupted = true;
+      for (const id of timers) window.clearTimeout(id);
+      timers.length = 0;
+    };
+
+    const bindInterruptListeners = (el: HTMLElement | null) => {
+      if (!el || boundScroller === el) return;
+      boundScroller = el;
+      const opts: AddEventListenerOptions = { once: true, passive: true };
+      el.addEventListener("wheel", markInterrupted, opts);
+      el.addEventListener("pointerdown", markInterrupted, opts);
+      el.addEventListener("touchstart", markInterrupted, opts);
+    };
+
+    const scrollNow = (isInitial: boolean) => {
+      if (userInterrupted) return;
+      const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+      if (!view || view.file?.path !== file.path) return;
+
+      // Respect explicit #heading / #^block jumps (e.g. clicking an Inbox turn link),
+      // while ignoring Obsidian's persisted cursor line/scroll history on normal file open.
+      const eph = view.leaf.getEphemeralState() as
+        | { subpath?: string }
+        | undefined;
+      if (eph?.subpath) {
+        return;
+      }
+
+      if (view.getMode() === "preview") {
+        const scroller = view.containerEl.querySelector<HTMLElement>(
+          ".markdown-preview-view"
+        );
+        const sizer = scroller?.querySelector<HTMLElement>(
+          ".markdown-preview-sizer"
+        );
+        if (!scroller || !sizer) return;
+        bindInterruptListeners(scroller);
+        const blocks = Array.from(sizer.children).filter(
+          (el): el is HTMLElement =>
+            el instanceof HTMLElement &&
+            !el.classList.contains("markdown-preview-pusher") &&
+            !el.classList.contains("mod-footer") &&
+            el.getBoundingClientRect().height > 0
+        );
+        const lastEl = blocks[blocks.length - 1];
+        if (!lastEl) return;
+        const delta =
+          lastEl.getBoundingClientRect().bottom -
+          (scroller.getBoundingClientRect().bottom - BOTTOM_MARGIN);
+        if (Math.abs(delta) > 2) {
+          scroller.scrollTop = Math.max(0, scroller.scrollTop + delta);
+        }
+        return;
+      }
+
+      const editor = view.editor;
+      const lastLine = editor.lastLine();
+      const docText = editor.getValue();
+      const draft = findDraftZone(docText);
+
+      // Ignore trailing blank lines when finding the visual end of the document
+      let lastNonEmptyLine = lastLine;
+      while (
+        lastNonEmptyLine > 0 &&
+        editor.getLine(lastNonEmptyLine).trim() === ""
+      ) {
+        lastNonEmptyLine--;
+      }
+
+      // Place cursor on the blank draft line right below `## @me` so user can type immediately
+      const cursorLine =
+        draft && draft.headingLine + 2 < draft.gateLine
+          ? draft.headingLine + 2
+          : draft
+            ? Math.min(lastLine, draft.headingLine + 1)
+            : lastNonEmptyLine;
+
+      if (isInitial) {
+        editor.setCursor({
+          line: cursorLine,
+          ch: editor.getLine(cursorLine).length,
+        });
+      }
+
+      const anchorLine = draft
+        ? Math.max(draft.gateLine, lastNonEmptyLine)
+        : lastNonEmptyLine;
+
+      const cm = (editor as unknown as { cm?: EditorView }).cm;
+      if (!cm?.scrollDOM) {
+        editor.scrollIntoView(
+          {
+            from: { line: Math.max(0, anchorLine - 20), ch: 0 },
+            to: { line: anchorLine, ch: 0 },
+          },
+          false
+        );
+        return;
+      }
+
+      bindInterruptListeners(cm.scrollDOM);
+
+      const cmAnchorLine = cm.state.doc.line(
+        Math.min(cm.state.doc.lines, anchorLine + 1)
+      );
+      const anchorPos = cmAnchorLine.to;
+
+      // Align the visual bottom of `.ap-inline-bar` (or the anchor line) to BOTTOM_MARGIN
+      // above the viewport bottom so `## @me` stays pinned at the bottom and recent Agent
+      // messages fill the upper ~80% of the viewport (never scrolling into Obsidian's 50vh overscroll).
+      const alignAnchorToBottom = () => {
+        if (userInterrupted) return;
+        const scroller = cm.scrollDOM;
+        const scrollerRect = scroller.getBoundingClientRect();
+        if (scrollerRect.height <= 0) return;
+
+        const bar = scroller.querySelector<HTMLElement>(".ap-inline-bar");
+        const barRect = bar?.getBoundingClientRect();
+        let anchorBottom: number | null =
+          barRect && barRect.height > 0 ? barRect.bottom : null;
+
+        if (anchorBottom === null) {
+          const coords = cm.coordsAtPos(anchorPos);
+          if (coords) {
+            anchorBottom = coords.bottom;
+          }
+        }
+        if (anchorBottom === null) return;
+
+        const targetBottom = scrollerRect.bottom - BOTTOM_MARGIN;
+        const delta = anchorBottom - targetBottom;
+        if (Math.abs(delta) > 2) {
+          scroller.scrollTop = Math.max(0, scroller.scrollTop + delta);
+        }
+      };
+
+      // Phase 1: ask CM6 to mount & measure lines around the bottom draft zone
+      if (isInitial || !cm.scrollDOM.querySelector(".ap-inline-bar")) {
+        cm.dispatch({
+          effects: EditorView.scrollIntoView(anchorPos, {
+            y: "end",
+            yMargin: BOTTOM_MARGIN + 48,
+          }),
+        });
+      }
+
+      // Phase 2: pin the rendered bottom edge (`.ap-inline-bar` / gate line) precisely to bottom
+      window.requestAnimationFrame(() => {
+        alignAnchorToBottom();
+        window.requestAnimationFrame(() => alignAnchorToBottom());
+      });
+    };
+
+    // Run after initial mount and settle once more after Obsidian finishes layout/height measurements
+    timers.push(window.setTimeout(() => scrollNow(true), 50));
+    timers.push(window.setTimeout(() => scrollNow(false), 180));
+    timers.push(window.setTimeout(() => scrollNow(false), 340));
+  }
+
+  private async markOpenedThreadAsRead(file: TFile): Promise<void> {
+    if (file.extension !== "md") return;
+    const content = await this.app.vault.read(file);
+    const { data } = splitFrontmatter(content);
+    if (
+      (data.type === "agent-thread" || data.type === "agent-room") &&
+      data.status === "unread"
+    ) {
+      await this.vaultBridge.process(file.path, (doc) =>
+        updateFrontmatter(doc, { status: "idle" })
+      );
+      this.contacts.upsertFromDocument(
+        file.path,
+        await this.vaultBridge.read(file.path)
+      );
+      this.refreshStatusBar();
+    }
+  }
+
+  private async openInbox(): Promise<void> {
+    await this.ensureWorkspaceFiles(false);
+    await this.openFile(this.settings.inboxPath);
+  }
+
+  private async openFile(filePath: string): Promise<void> {
+    const file = this.app.vault.getAbstractFileByPath(filePath);
+    if (file instanceof TFile) {
+      await this.app.workspace.getLeaf(false).openFile(file);
+    }
+  }
+
+  private async loadPluginData(): Promise<void> {
+    const raw = (await this.loadData()) as PersistedPluginData | null;
+    this.settings = { ...DEFAULT_SETTINGS, ...(raw?.settings ?? {}) };
+    this.savedReceiptsCache = raw?.receipts ?? {};
+  }
+
+  async saveSettings(): Promise<void> {
+    await this.persistPluginData();
+  }
+
+  private async persistPluginData(): Promise<void> {
+    const payload: PersistedPluginData = {
+      settings: this.settings,
+      receipts: this.savedReceiptsCache,
+    };
+    await this.saveData(payload);
+  }
+}
+
+/**
+ * Detects an unconfigured stub note created by Obsidian Bases' built-in `+ New` button
+ * (has `type: agent-thread` or `agent-room` injected from view filters, no provider/thread_id, empty body).
+ */
+function isBasesEmptyStub(content: string): boolean {
+  const { hasFrontmatter, data, body } = splitFrontmatter(content);
+  if (!hasFrontmatter) return false;
+  if (data.type !== "agent-thread" && data.type !== "agent-room") return false;
+  if (data.provider || data.thread_id || data.handle) return false;
+  return body.trim() === "";
+}
