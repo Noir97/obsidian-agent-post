@@ -29,6 +29,8 @@ import { renderAgentHubBase } from "./protocol/bases";
 import {
   appendToDraftZone,
   buildWikilink,
+  findNearestTurnHeading,
+  formatQuotedSelectionSnippet,
   formatTimestamp,
   renderInitialInbox,
   renderNewRoomDocument,
@@ -380,6 +382,37 @@ export default class AgentPostPlugin extends Plugin {
               .setIcon("pencil")
               .onClick(() => this.openRenameAgentModal(file, contact.handle))
           );
+        })
+      );
+      this.registerEvent(
+        this.app.workspace.on("editor-menu", (menu, editor, info) => {
+          const selection = editor.getSelection().trim();
+          if (!selection) return;
+          const file = info.file;
+          if (!file || file.extension !== "md") return;
+          const isAgentDoc = this.isAgentDocument(file, editor);
+
+          if (isAgentDoc) {
+            menu.addItem((item) =>
+              item
+                .setTitle("引用到本会话草稿 (## @me)")
+                .setIcon("quote-glyph")
+                .onClick(() => void this.quoteSelectionToCurrentThread(editor, file))
+            );
+            menu.addItem((item) =>
+              item
+                .setTitle("转发选中内容给其他 @Agent...")
+                .setIcon("send")
+                .onClick(() => this.openSendSelectionToAgent(editor, file))
+            );
+          } else {
+            menu.addItem((item) =>
+              item
+                .setTitle("投递选中内容给 @Agent...")
+                .setIcon("send")
+                .onClick(() => this.openSendSelectionToAgent(editor, file))
+            );
+          }
         })
       );
       this.registerEvent(
@@ -800,39 +833,24 @@ export default class AgentPostPlugin extends Plugin {
     });
 
     this.addCommand({
+      id: "quote-selection-to-current-thread",
+      name: "将选中内容引用到当前会话草稿 (Quote Selection to ## @me)",
+      editorCheckCallback: (checking, editor, ctx) => {
+        const file = ctx.file;
+        if (!file || !this.isAgentDocument(file, editor)) return false;
+        if (!editor.getSelection().trim()) return false;
+        if (!checking) {
+          void this.quoteSelectionToCurrentThread(editor, file);
+        }
+        return true;
+      },
+    });
+
+    this.addCommand({
       id: "send-selection-to-agent",
       name: "将选中内容投递到指定 @Agent 草稿区 (Send Selection to Agent)",
       editorCallback: (editor: Editor, ctx) => {
-        const selection = editor.getSelection().trim();
-        if (!selection) {
-          new Notice("请先选中一段文本");
-          return;
-        }
-        const sourcePath = ctx.file?.path;
-        const contacts = this.contacts.listAll(false);
-        if (contacts.length === 0) {
-          new Notice("通讯录里尚无命名 Agent，请先新建或绑定一个 Agent 会话。");
-          return;
-        }
-        new ContactPickerModal(
-          this.app,
-          contacts,
-          "选择要投递到的 @Agent 会话...",
-          async (contact) => {
-            const quoted = selection
-              .split(/\r?\n/)
-              .map((l) => `> ${l}`)
-              .join("\n");
-            const header = sourcePath
-              ? `来自 ${buildWikilink(sourcePath)}：\n\n`
-              : "";
-            await this.vaultBridge.process(contact.filePath, (doc) =>
-              appendToDraftZone(doc, `${header}${quoted}`, `@${contact.handle}`)
-            );
-            await this.openFile(contact.filePath);
-            new Notice(`已投递到 @${contact.handle} 草稿区，补充想法后勾选发送`);
-          }
-        ).open();
+        this.openSendSelectionToAgent(editor, ctx.file ?? undefined);
       },
     });
 
@@ -923,6 +941,120 @@ export default class AgentPostPlugin extends Plugin {
         new Notice(n > 0 ? "已发送中止信号" : "当前文档没有正在执行的 Agent 任务");
       },
     });
+  }
+
+  private isAgentDocument(file: TFile, editor?: Editor): boolean {
+    const cache = this.app.metadataCache.getFileCache(file);
+    const fmType = cache?.frontmatter?.type;
+    if (fmType === "agent-thread" || fmType === "agent-room") return true;
+    if (editor) {
+      const head = editor.getValue().slice(0, 600);
+      if (head.includes("type: agent-thread") || head.includes("type: agent-room")) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private async quoteSelectionToCurrentThread(
+    editor: Editor,
+    file: TFile
+  ): Promise<void> {
+    const selection = editor.getSelection().trim();
+    if (!selection) {
+      new Notice("请先选中一段文本");
+      return;
+    }
+
+    const fromLine = editor.getCursor("from").line;
+    const turnHeading = findNearestTurnHeading(editor.getValue(), fromLine);
+    const snippet = formatQuotedSelectionSnippet({
+      selection,
+      sourcePath: file.path,
+      turnHeading,
+      sameDocument: true,
+    });
+
+    const activeView = this.app.workspace.getActiveViewOfType(MarkdownView);
+    if (activeView?.file?.path === file.path) {
+      await activeView.save();
+    }
+
+    const contact = this.contacts.getByFilePath(file.path);
+    const defaultTarget = contact ? `@${contact.handle}` : "@codex";
+    await this.vaultBridge.process(file.path, (doc) =>
+      appendToDraftZone(doc, snippet, defaultTarget)
+    );
+
+    // Scroll cleanly to the bottom and place cursor on the blank line right below the quote
+    window.setTimeout(() => {
+      this.scrollActiveAgentDocToBottom(file.path, false);
+      this.focusLineBelowDraftContent(file.path);
+    }, 60);
+    window.setTimeout(() => {
+      this.scrollActiveAgentDocToBottom(file.path, false);
+    }, 180);
+  }
+
+  private openSendSelectionToAgent(editor: Editor, sourceFile?: TFile): void {
+    const selection = editor.getSelection().trim();
+    if (!selection) {
+      new Notice("请先选中一段文本");
+      return;
+    }
+    const contacts = this.contacts.listAll(false);
+    if (contacts.length === 0) {
+      new Notice("通讯录里尚无命名 Agent，请先新建或绑定一个 Agent 会话。");
+      return;
+    }
+
+    const fromLine = editor.getCursor("from").line;
+    const turnHeading = findNearestTurnHeading(editor.getValue(), fromLine);
+    const sourcePath = sourceFile?.path;
+
+    new ContactPickerModal(
+      this.app,
+      contacts,
+      "选择要投递到的 @Agent 会话...",
+      async (contact) => {
+        const sameDocument = Boolean(sourcePath && sourcePath === contact.filePath);
+        const snippet = formatQuotedSelectionSnippet({
+          selection,
+          sourcePath,
+          turnHeading,
+          sameDocument,
+        });
+        await this.vaultBridge.process(contact.filePath, (doc) =>
+          appendToDraftZone(doc, snippet, `@${contact.handle}`)
+        );
+        await this.openFile(contact.filePath);
+        window.setTimeout(() => {
+          this.scrollActiveAgentDocToBottom(contact.filePath, false);
+          this.focusLineBelowDraftContent(contact.filePath);
+        }, 120);
+        new Notice(`已引用到 @${contact.handle} 草稿区，补充问题后按 ⌘↵ 发送`);
+      }
+    ).open();
+  }
+
+  private focusLineBelowDraftContent(filePath: string): void {
+    const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+    if (!view || view.file?.path !== filePath || view.getMode() === "preview") {
+      return;
+    }
+    const editor = view.editor;
+    const draft = findDraftZone(editor.getValue());
+    if (!draft) return;
+    // Place cursor on the clean empty typing line right before `- [ ] 发送给 ...`
+    const targetLine = Math.max(draft.headingLine + 1, draft.gateLine - 1);
+    const prevBlank =
+      targetLine > draft.headingLine + 1 &&
+      editor.getLine(targetLine).trim() === "" &&
+      editor.getLine(targetLine - 1).trim() === ""
+        ? targetLine - 1
+        : targetLine;
+    editor.setCursor({ line: prevBlank, ch: editor.getLine(prevBlank).length });
+    editor.focus();
   }
 
   private scrollActiveAgentDocToBottom(

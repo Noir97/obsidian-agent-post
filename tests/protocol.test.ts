@@ -12,9 +12,12 @@ import {
 } from "../src/protocol/markdown";
 import {
   appendExternalTurns,
+  appendToDraftZone,
   appendTurnPair,
   embedIntoDestination,
   extractCheckedInboxTargets,
+  findNearestTurnHeading,
+  formatQuotedSelectionSnippet,
   prependInboxNotice,
   renderInitialInbox,
   renderNewThreadDocument,
@@ -383,5 +386,58 @@ status: idle
     expect(env).toContain("Agent Post/Artifacts/BarginHunter/");
     expect(env).toContain("[[Agent Post/Artifacts/BarginHunter/filename]]");
     expect(env).toContain("![[Agent Post/Artifacts/BarginHunter/filename]]");
+  });
+
+  it("finds nearest turn heading and formats quoted selections into bottom ## @me cleanly", () => {
+    const doc = [
+      "---",
+      "type: agent-thread",
+      "handle: GoldMiner",
+      "provider: codex",
+      "---",
+      "",
+      "### T012 · @GoldMiner · 2026-12-31 14:00",
+      "%% ap:turn=a_012 | provider=codex | from=@GoldMiner %%",
+      "",
+      "方案一：套利窗口在美盘开盘前 15 分钟最明显。",
+      "方案二：滑点控制在 5bps 以内。",
+      "",
+      "---",
+      "",
+      "## @me",
+      "",
+      "",
+      "- [ ] 发送给 @GoldMiner",
+      "",
+    ].join("\n");
+
+    const turn = findNearestTurnHeading(doc, 10);
+    expect(turn).toEqual({
+      heading: "T012 · @GoldMiner · 2026-12-31 14:00",
+      turnCode: "T012",
+    });
+
+    const sameDocQuote = formatQuotedSelectionSnippet({
+      selection: "方案二：滑点控制在 5bps 以内。",
+      sourcePath: "Agent Post/Threads/GoldMiner.md",
+      turnHeading: turn,
+      sameDocument: true,
+    });
+    expect(sameDocQuote).toBe("> **引用 T012**：\n> 方案二：滑点控制在 5bps 以内。");
+
+    const crossAgentQuote = formatQuotedSelectionSnippet({
+      selection: "方案二：滑点控制在 5bps 以内。",
+      sourcePath: "Agent Post/Threads/GoldMiner.md",
+      turnHeading: turn,
+      sameDocument: false,
+    });
+    expect(crossAgentQuote).toContain(
+      "来自 [[Agent Post/Threads/GoldMiner#T012 · @GoldMiner · 2026-12-31 14:00|GoldMiner · T012]]："
+    );
+
+    const updated = appendToDraftZone(doc, sameDocQuote, "@GoldMiner");
+    expect(updated).toContain(
+      "## @me\n\n> **引用 T012**：\n> 方案二：滑点控制在 5bps 以内。\n\n\n- [ ] 发送给 @GoldMiner"
+    );
   });
 });

@@ -604,8 +604,80 @@ export function insertBeforeDraftZone(
 }
 
 /**
+ * Finds the nearest preceding `### Txxx · ...` turn heading above `lineIndex`
+ * (ignoring fenced code blocks) so quoted selections can cite the exact turn.
+ */
+export function findNearestTurnHeading(
+  markdown: string,
+  lineIndex: number
+): { heading: string; turnCode: string } | null {
+  const lines = markdown.split(/\r?\n/);
+  const limit = Math.min(Math.max(0, lineIndex), lines.length - 1);
+  let fence: string | null = null;
+  let lastFound: { heading: string; turnCode: string } | null = null;
+
+  for (let i = 0; i <= limit; i++) {
+    const s = lines[i].trim();
+    if (fence) {
+      if (s.startsWith(fence) && !s.slice(fence.length).trim()) fence = null;
+      continue;
+    }
+    const fm = /^(`{3,}|~{3,})/.exec(s);
+    if (fm) {
+      fence = fm[1];
+      continue;
+    }
+    const hm = /^###\s+(T\d{3,}\b.*)$/.exec(s);
+    if (hm) {
+      const heading = hm[1].trim();
+      const codeMatch = /^(T\d{3,})/.exec(heading);
+      lastFound = {
+        heading,
+        turnCode: codeMatch ? codeMatch[1] : "Turn",
+      };
+    }
+  }
+  return lastFound;
+}
+
+/**
+ * Formats a selected text snippet as a clean Markdown blockquote for insertion
+ * into either the same thread's `## @me` draft or another Agent's thread draft.
+ */
+export function formatQuotedSelectionSnippet(opts: {
+  selection: string;
+  sourcePath?: string;
+  turnHeading?: { heading: string; turnCode: string } | null;
+  sameDocument: boolean;
+}): string {
+  const quotedLines = opts.selection
+    .trim()
+    .split(/\r?\n/)
+    .map((l) => (l.trim() ? `> ${l}` : ">"))
+    .join("\n");
+
+  if (opts.sameDocument) {
+    if (opts.turnHeading) {
+      return `> **引用 ${opts.turnHeading.turnCode}**：\n${quotedLines}`;
+    }
+    return quotedLines;
+  }
+
+  if (opts.sourcePath) {
+    const cleanPath = stripMdExtension(opts.sourcePath);
+    const basename = cleanPath.split("/").pop() ?? cleanPath;
+    const link = opts.turnHeading
+      ? `[[${cleanPath}#${opts.turnHeading.heading}|${basename} · ${opts.turnHeading.turnCode}]]`
+      : buildWikilink(opts.sourcePath);
+    return `来自 ${link}：\n\n${quotedLines}`;
+  }
+
+  return quotedLines;
+}
+
+/**
  * Appends a quoted selection / snippet cleanly into the bottom `## @me` draft zone
- * without firing the checkbox.
+ * without firing the checkbox, leaving a clean typing line right below the quote.
  */
 export function appendToDraftZone(
   markdown: string,
@@ -617,13 +689,13 @@ export function appendToDraftZone(
   if (!draft) {
     return (
       markdown.trimEnd() +
-      `\n\n---\n\n## @me\n\n${snippet.trim()}\n\n- [ ] 发送给 ${defaultTarget}\n`
+      `\n\n---\n\n## @me\n\n${snippet.trim()}\n\n\n- [ ] 发送给 ${defaultTarget}\n`
     );
   }
 
   const head = lines.slice(0, draft.gateLine).join("\n").trimEnd();
   const tail = lines.slice(draft.gateLine).join("\n");
-  return `${head}\n\n${snippet.trim()}\n\n${tail}`;
+  return `${head}\n\n${snippet.trim()}\n\n\n${tail}`;
 }
 
 /**
