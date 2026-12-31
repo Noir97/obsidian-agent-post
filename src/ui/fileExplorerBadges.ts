@@ -1,5 +1,6 @@
 import { App, TFile } from "obsidian";
 import { ActiveRunState } from "../engine/relay";
+import { ExternalActiveRun } from "../engine/sync";
 import { ContactsRegistry } from "../registry/contacts";
 import { AgentPostSettings, ProviderId, ThreadStatus } from "../types";
 
@@ -207,6 +208,7 @@ export class FileExplorerStatusDecorator {
     private app: App,
     private contacts: ContactsRegistry,
     private getActiveRun: (filePath: string) => ActiveRunState | undefined,
+    private getExternalRun: (filePath: string) => ExternalActiveRun | undefined,
     private getSettings: () => AgentPostSettings
   ) {}
 
@@ -404,7 +406,13 @@ export class FileExplorerStatusDecorator {
       (typeof fm?.description === "string" && fm.description.trim()) ||
       contact?.description ||
       "";
-    const activeRun = this.getActiveRun(file.path);
+    const localRun = this.getActiveRun(file.path);
+    const extRun = localRun ? undefined : this.getExternalRun(file.path);
+    const activeRun =
+      localRun ??
+      (extRun
+        ? { stage: extRun.stage, statusText: extRun.statusText }
+        : undefined);
 
     return {
       docType: rawType,

@@ -13,6 +13,7 @@ import {
   StateField,
 } from "@codemirror/state";
 import { ActiveRunState } from "../engine/relay";
+import { ExternalActiveRun } from "../engine/sync";
 import { UNCHECKED_DRAFT_GATE_RE } from "../protocol/markdown";
 
 export const refreshThreadWidgetEffect = StateEffect.define<void>();
@@ -20,6 +21,7 @@ export const refreshThreadWidgetEffect = StateEffect.define<void>();
 export interface ThreadWidgetCallbacks {
   getActiveFilePath: () => string | null;
   getActiveRun: (filePath: string) => ActiveRunState | undefined;
+  getExternalRun?: (filePath: string) => ExternalActiveRun | undefined;
   subscribeActiveRuns?: (listener: () => void) => () => void;
   onTriggerSend: (filePath: string) => void;
   onCancelRun: (filePath: string) => void;
@@ -28,16 +30,19 @@ export interface ThreadWidgetCallbacks {
 
 class DraftActionBarWidget extends WidgetType {
   private readonly isRunning: boolean;
+  private readonly isExternalRunning: boolean;
   private readonly runReceiptKey: string;
 
   constructor(
     private filePath: string,
     run: ActiveRunState | undefined,
+    extRun: ExternalActiveRun | undefined,
     private callbacks: ThreadWidgetCallbacks
   ) {
     super();
     this.isRunning = Boolean(run);
-    this.runReceiptKey = run?.receiptKey ?? "";
+    this.isExternalRunning = !run && Boolean(extRun);
+    this.runReceiptKey = run?.receiptKey ?? (extRun ? `ext:${extRun.threadId}` : "");
   }
 
   /**
@@ -48,6 +53,7 @@ class DraftActionBarWidget extends WidgetType {
     return (
       this.filePath === other.filePath &&
       this.isRunning === other.isRunning &&
+      this.isExternalRunning === other.isExternalRunning &&
       this.runReceiptKey === other.runReceiptKey
     );
   }
@@ -138,6 +144,41 @@ class DraftActionBarWidget extends WidgetType {
       return wrap;
     }
 
+    if (this.isExternalRunning) {
+      const status = document.createElement("span");
+      status.className = "ap-inline-status";
+      const renderExtStatus = () => {
+        const cur = this.callbacks.getExternalRun?.(this.filePath);
+        if (!cur) return;
+        status.textContent = `⏳ ${cur.statusText} · 完成后自动同步`;
+      };
+      renderExtStatus();
+      wrap.appendChild(status);
+
+      let unsubscribe: (() => void) | undefined;
+      if (this.callbacks.subscribeActiveRuns) {
+        unsubscribe = this.callbacks.subscribeActiveRuns(() => {
+          if (!wrap.isConnected) {
+            unsubscribe?.();
+            return;
+          }
+          renderExtStatus();
+        });
+      }
+
+      const sendBtn = document.createElement("button");
+      sendBtn.className = "ap-inline-btn";
+      sendBtn.textContent = "仍要发送 (⌘↵)";
+      sendBtn.type = "button";
+      sendBtn.onmousedown = (e) => {
+        e.preventDefault();
+        this.callbacks.onTriggerSend(this.filePath);
+      };
+      wrap.appendChild(sendBtn);
+
+      return wrap;
+    }
+
     const sendBtn = document.createElement("button");
     sendBtn.className = "ap-inline-btn ap-inline-btn-primary";
     sendBtn.textContent = "确认发送 (⌘↵)";
@@ -188,6 +229,7 @@ function buildDecorationsFromState(
   }
 
   const run = callbacks.getActiveRun(filePath);
+  const extRun = run ? undefined : callbacks.getExternalRun?.(filePath);
   const builder = new RangeSetBuilder<Decoration>();
 
   let targetLineNum = -1;
@@ -200,7 +242,7 @@ function buildDecorationsFromState(
     if (ln < doc.lines - 80) break;
   }
 
-  if (targetLineNum === -1 && run) {
+  if (targetLineNum === -1 && (run || extRun)) {
     targetLineNum = doc.lines;
   }
 
@@ -210,7 +252,7 @@ function buildDecorationsFromState(
       line.to,
       line.to,
       Decoration.widget({
-        widget: new DraftActionBarWidget(filePath, run, callbacks),
+        widget: new DraftActionBarWidget(filePath, run, extRun, callbacks),
         block: true,
         side: 1,
       })

@@ -4,6 +4,7 @@ import * as os from "os";
 import * as path from "path";
 import {
   AgentAdapter,
+  ExternalRunInfo,
   ExternalThreadSummary,
   ExternalTurn,
   ImageAttachment,
@@ -50,6 +51,7 @@ const SYSTEM_PREFIXES = [
 
 export class CodexAdapter implements AgentAdapter {
   readonly id = "codex" as const;
+  private rolloutPathCache = new Map<string, string>();
 
   constructor(private getExecutableOverride: () => string) {}
 
@@ -113,6 +115,9 @@ export class CodexAdapter implements AgentAdapter {
     return rows
       .filter((r) => Boolean(r.id))
       .map((r) => {
+        if (r.rollout_path) {
+          this.rolloutPathCache.set(r.id, r.rollout_path);
+        }
         const rawTitle =
           (r.name && r.name.trim()) ||
           (r.title && r.title.trim()) ||
@@ -200,6 +205,59 @@ export class CodexAdapter implements AgentAdapter {
     }
 
     return allTurns.slice(-limit);
+  }
+
+  async detectExternalRun(threadId: string): Promise<ExternalRunInfo | null> {
+    if (!threadId) return null;
+    const rolloutPath = await this.resolveRolloutPath(threadId);
+    if (!rolloutPath || !fs.existsSync(rolloutPath)) return null;
+
+    let st: fs.Stats;
+    try {
+      st = fs.statSync(rolloutPath);
+    } catch {
+      return null;
+    }
+
+    const ageMs = Date.now() - st.mtimeMs;
+    // Any rollout untouched for >10 minutes is treated as idle (guards against crashed external runs)
+    if (ageMs > 10 * 60 * 1000) return null;
+
+    const tailText = readFileTailUtf8(rolloutPath, st.size, 48 * 1024);
+    const detected = detectCodexRolloutRunningState(tailText, ageMs);
+    if (!detected) return null;
+
+    return {
+      provider: "codex",
+      threadId,
+      stage: detected.stage,
+      statusText: detected.statusText,
+      lastActivityAt: st.mtimeMs,
+    };
+  }
+
+  private async resolveRolloutPath(threadId: string): Promise<string | null> {
+    const cached = this.rolloutPathCache.get(threadId);
+    if (cached && fs.existsSync(cached)) return cached;
+
+    const dbCandidates = [
+      path.join(this.codexHome(), "state_5.sqlite"),
+      path.join(this.codexHome(), "sqlite", "state_5.sqlite"),
+    ];
+    const dbPath = dbCandidates.find((p) => fs.existsSync(p));
+    if (!dbPath) return null;
+
+    const safeId = threadId.replace(/'/g, "''");
+    const rows = await querySqliteJson<{ rollout_path?: string }>(
+      dbPath,
+      `SELECT rollout_path FROM threads WHERE id = '${safeId}' LIMIT 1;`
+    );
+    const p = rows[0]?.rollout_path;
+    if (p) {
+      this.rolloutPathCache.set(threadId, p);
+      return p;
+    }
+    return null;
   }
 
   async sendTurn(request: SendTurnRequest): Promise<SendTurnResult> {
@@ -686,6 +744,100 @@ function buildCodexUserInput(
     }
   }
   return input;
+}
+
+function readFileTailUtf8(filePath: string, size: number, maxBytes: number): string {
+  const start = Math.max(0, size - maxBytes);
+  const len = size - start;
+  if (len <= 0) return "";
+  const fd = fs.openSync(filePath, "r");
+  try {
+    const buf = Buffer.alloc(len);
+    fs.readSync(fd, buf, 0, len, start);
+    return buf.toString("utf8");
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/**
+ * Pure detector inspecting the tail lines of a Codex `rollout.jsonl` file
+ * to determine whether an external Codex Desktop / CLI turn is currently in-flight.
+ */
+export function detectCodexRolloutRunningState(
+  tailText: string,
+  mtimeAgeMs: number
+): { stage: "thinking" | "tool" | "streaming"; statusText: string } | null {
+  if (mtimeAgeMs > 10 * 60 * 1000) return null;
+  const lines = tailText.split(/\r?\n/);
+
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const raw = lines[i].trim();
+    if (!raw || !raw.startsWith("{")) continue;
+    let obj: Record<string, unknown>;
+    try {
+      obj = JSON.parse(raw);
+    } catch {
+      continue;
+    }
+
+    const type = String(obj.type ?? "");
+    const payload = (obj.payload as Record<string, unknown> | undefined) ?? {};
+    const pt = String(payload.type ?? "");
+
+    if (type === "event_msg") {
+      if (
+        pt === "task_complete" ||
+        pt === "turn_aborted" ||
+        pt === "turn_complete" ||
+        pt === "error"
+      ) {
+        return null;
+      }
+      if (pt === "task_started" || pt === "agent_reasoning") {
+        return { stage: "thinking", statusText: "Codex 外部运行中 · 思考中" };
+      }
+      if (pt === "exec_command_begin" || pt === "mcp_tool_call_begin") {
+        return { stage: "tool", statusText: "Codex 外部运行中 · 执行工具" };
+      }
+      // token_count / item_completed: keep scanning backwards for the underlying item/terminal marker
+      continue;
+    }
+
+    if (type === "response_item") {
+      if (pt === "message") {
+        const phase = String(payload.phase ?? "");
+        const role = String(payload.role ?? "");
+        if (phase === "final_answer") {
+          // If final_answer was written >15s ago without task_complete, treat as finished
+          return mtimeAgeMs < 15_000
+            ? { stage: "streaming", statusText: "Codex 外部运行中 · 收尾中" }
+            : null;
+        }
+        if (phase === "commentary") {
+          return { stage: "streaming", statusText: "Codex 外部运行中 · 推进中" };
+        }
+        if (role === "user") {
+          return { stage: "thinking", statusText: "Codex 外部运行中 · 思考中" };
+        }
+        continue;
+      }
+      if (pt === "reasoning") {
+        return { stage: "thinking", statusText: "Codex 外部运行中 · 思考中" };
+      }
+      if (
+        pt === "function_call" ||
+        pt === "function_call_output" ||
+        pt === "custom_tool_call" ||
+        pt === "custom_tool_call_output" ||
+        pt === "web_search_call"
+      ) {
+        return { stage: "tool", statusText: "Codex 外部运行中 · 执行工具" };
+      }
+    }
+  }
+
+  return null;
 }
 
 function formatCodexToolLabel(item: Record<string, unknown>): string {

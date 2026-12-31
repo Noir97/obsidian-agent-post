@@ -161,6 +161,7 @@ export default class AgentPostPlugin extends Plugin {
   private statusBarEl!: HTMLElement;
   private debounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private syncTimerId: number | null = null;
+  private externalRunPollTimerId: number | null = null;
   private savedReceiptsCache: Record<string, ReceiptRecord> = {};
   private internalCreates = new Set<string>();
   private internalRenames = new Set<string>();
@@ -225,6 +226,7 @@ export default class AgentPostPlugin extends Plugin {
       this.app,
       this.contacts,
       (fp) => this.relay.getActiveRunForFile(fp),
+      (fp) => this.syncEngine.getExternalRunForFile(fp),
       () => this.settings
     );
 
@@ -239,6 +241,7 @@ export default class AgentPostPlugin extends Plugin {
       createThreadActionBarExtension({
         getActiveFilePath: () => this.app.workspace.getActiveFile()?.path ?? null,
         getActiveRun: (fp) => this.relay.getActiveRunForFile(fp),
+        getExternalRun: (fp) => this.syncEngine.getExternalRunForFile(fp),
         subscribeActiveRuns: (listener) => {
           this.activeRunListeners.add(listener);
           return () => this.activeRunListeners.delete(listener);
@@ -396,6 +399,7 @@ export default class AgentPostPlugin extends Plugin {
       await this.syncAllStaleDraftGateHandles();
       void this.relay.processAllPendingFiles();
       this.restartSyncTimer();
+      this.startExternalRunPollTimer();
     });
   }
 
@@ -408,6 +412,10 @@ export default class AgentPostPlugin extends Plugin {
     if (this.syncTimerId !== null) {
       window.clearInterval(this.syncTimerId);
       this.syncTimerId = null;
+    }
+    if (this.externalRunPollTimerId !== null) {
+      window.clearInterval(this.externalRunPollTimerId);
+      this.externalRunPollTimerId = null;
     }
     for (const run of this.relay.getActiveRuns()) {
       run.abortController.abort();
@@ -458,6 +466,37 @@ export default class AgentPostPlugin extends Plugin {
     }
   }
 
+  private startExternalRunPollTimer(): void {
+    if (this.externalRunPollTimerId !== null) {
+      window.clearInterval(this.externalRunPollTimerId);
+      this.externalRunPollTimerId = null;
+    }
+    const tick = async () => {
+      const { changed, newlyFinishedPaths } =
+        await this.syncEngine.pollExternalRunStates();
+      if (changed) {
+        this.refreshStatusBar();
+        this.refreshActiveEditorWidgets();
+        for (const listener of Array.from(this.activeRunListeners)) {
+          try {
+            listener();
+          } catch {
+            // ignore stale listener
+          }
+        }
+      }
+      if (newlyFinishedPaths.length > 0) {
+        const synced = await this.syncEngine.syncBoundThreads();
+        if (synced > 0) {
+          this.refreshStatusBar();
+        }
+      }
+    };
+    void tick();
+    this.externalRunPollTimerId = window.setInterval(() => void tick(), 4000);
+    this.registerInterval(this.externalRunPollTimerId);
+  }
+
   refreshStatusBar(): void {
     this.fileExplorerBadges?.scheduleRefresh();
     if (!this.statusBarEl) return;
@@ -466,7 +505,10 @@ export default class AgentPostPlugin extends Plugin {
       return;
     }
     const counts = this.contacts.getStatusCounts();
-    const activeRuns = this.relay.getActiveRuns().length;
+    const runningFiles = new Set<string>();
+    for (const r of this.relay.getActiveRuns()) runningFiles.add(r.filePath);
+    for (const r of this.syncEngine.getAllExternalRuns()) runningFiles.add(r.filePath);
+    const activeRuns = runningFiles.size;
     const parts: string[] = [];
     if (counts.unread > 0) parts.push(`📬 ${counts.unread} 未读`);
     if (counts.waiting > 0) parts.push(`🚦 ${counts.waiting} 待放行`);

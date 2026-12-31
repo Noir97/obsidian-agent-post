@@ -1,6 +1,7 @@
 import {
   AgentAdapter,
   AgentPostSettings,
+  ExternalRunInfo,
   ExternalThreadSummary,
   ProviderId,
   VaultBridge,
@@ -20,8 +21,15 @@ import { RelayEngine } from "./relay";
  * that the user has bound into Obsidian, appending them BEFORE any bottom draft.
  * Also syncs checked-off Inbox items back to thread frontmatter (`unread -> idle`).
  */
+export interface ExternalActiveRun extends ExternalRunInfo {
+  filePath: string;
+  handle: string;
+}
+
 export class ExternalSyncEngine {
   private syncing = false;
+  private pollingRuns = false;
+  private externalRuns = new Map<string, ExternalActiveRun>();
 
   constructor(
     private vault: VaultBridge,
@@ -30,6 +38,91 @@ export class ExternalSyncEngine {
     private relay: RelayEngine,
     private getSettings: () => AgentPostSettings
   ) {}
+
+  getExternalRunForFile(filePath: string): ExternalActiveRun | undefined {
+    return this.externalRuns.get(filePath);
+  }
+
+  getAllExternalRuns(): ExternalActiveRun[] {
+    return Array.from(this.externalRuns.values());
+  }
+
+  /**
+   * Lightweight poll (sub-millisecond stat + tail read on bound threads) that detects
+   * externally running Codex / Antigravity sessions (e.g. running in Codex Desktop App)
+   * and returns whether UI badges changed plus any files that just transitioned running -> idle.
+   */
+  async pollExternalRunStates(): Promise<{
+    changed: boolean;
+    newlyFinishedPaths: string[];
+  }> {
+    if (this.pollingRuns) {
+      return { changed: false, newlyFinishedPaths: [] };
+    }
+    const settings = this.getSettings();
+    if (settings.paused) {
+      return { changed: false, newlyFinishedPaths: [] };
+    }
+
+    this.pollingRuns = true;
+    try {
+      const boundContacts = this.contacts
+        .listAll(false)
+        .filter((c) => Boolean(c.threadId) && Boolean(c.filePath));
+
+      const nextRuns = new Map<string, ExternalActiveRun>();
+      for (const contact of boundContacts) {
+        // Local Obsidian-initiated runs are already tracked live by RelayEngine
+        if (this.relay.getActiveRunForFile(contact.filePath)) continue;
+        const adapter = this.adapters[contact.provider];
+        if (!adapter?.detectExternalRun) continue;
+        try {
+          const info = await adapter.detectExternalRun(contact.threadId);
+          if (info) {
+            nextRuns.set(contact.filePath, {
+              ...info,
+              filePath: contact.filePath,
+              handle: contact.handle,
+            });
+          }
+        } catch {
+          // Ignore transient read errors while external app is writing
+        }
+      }
+
+      let changed = nextRuns.size !== this.externalRuns.size;
+      const newlyFinishedPaths: string[] = [];
+
+      for (const [fp, prev] of this.externalRuns.entries()) {
+        const cur = nextRuns.get(fp);
+        if (!cur) {
+          changed = true;
+          // Only trigger external sync if it wasn't taken over by a local Obsidian run
+          if (!this.relay.getActiveRunForFile(fp)) {
+            newlyFinishedPaths.push(fp);
+          }
+        } else if (
+          cur.stage !== prev.stage ||
+          cur.statusText !== prev.statusText
+        ) {
+          changed = true;
+        }
+      }
+      if (!changed) {
+        for (const fp of nextRuns.keys()) {
+          if (!this.externalRuns.has(fp)) {
+            changed = true;
+            break;
+          }
+        }
+      }
+
+      this.externalRuns = nextRuns;
+      return { changed, newlyFinishedPaths };
+    } finally {
+      this.pollingRuns = false;
+    }
+  }
 
   async syncBoundThreads(): Promise<number> {
     if (this.syncing) return 0;
@@ -66,8 +159,9 @@ export class ExternalSyncEngine {
         );
 
         for (const contact of list) {
-          // Never pull partial external turns while Obsidian is actively running this thread
+          // Never pull partial external turns while Obsidian OR external Codex/AGY App is actively running this thread
           if (this.relay.getActiveRunForFile(contact.filePath)) continue;
+          if (this.externalRuns.has(contact.filePath)) continue;
           const summary = summaryMap.get(contact.threadId);
           if (!summary) continue;
           if (!(await this.vault.exists(contact.filePath))) continue;

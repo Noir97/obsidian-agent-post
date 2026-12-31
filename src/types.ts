@@ -181,6 +181,14 @@ export interface SendTurnResult {
   forkedFrom?: string;
 }
 
+export interface ExternalRunInfo {
+  provider: ProviderId;
+  threadId: string;
+  stage: "thinking" | "tool" | "streaming";
+  statusText: string;
+  lastActivityAt: number; // epoch ms
+}
+
 export interface AgentAdapter {
   readonly id: ProviderId;
   detectRuntime(): Promise<RuntimeStatus>;
@@ -190,6 +198,7 @@ export interface AgentAdapter {
     afterTurnId?: string,
     limit?: number
   ): Promise<ExternalTurn[]>;
+  detectExternalRun?(threadId: string): Promise<ExternalRunInfo | null>;
   sendTurn(request: SendTurnRequest): Promise<SendTurnResult>;
 }
 

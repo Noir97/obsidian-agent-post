@@ -5,6 +5,7 @@ import * as path from "path";
 import {
   AgentAdapter,
   AgyAppSource,
+  ExternalRunInfo,
   ExternalThreadSummary,
   ExternalTurn,
   ImageAttachment,
@@ -45,6 +46,7 @@ interface JsonRpcMessage {
  */
 export class AgyAdapter implements AgentAdapter {
   readonly id = "agy" as const;
+  private transcriptPathCache = new Map<string, string>();
 
   constructor(private getExecutableOverride: () => string) {}
 
@@ -232,6 +234,51 @@ export class AgyAdapter implements AgentAdapter {
     }
 
     return allTurns.slice(-limit);
+  }
+
+  async detectExternalRun(threadId: string): Promise<ExternalRunInfo | null> {
+    if (!threadId) return null;
+    const cached = this.transcriptPathCache.get(threadId);
+    const transcriptPath =
+      cached && fs.existsSync(cached)
+        ? cached
+        : this.findTranscriptPath(threadId);
+    if (!transcriptPath || !fs.existsSync(transcriptPath)) return null;
+    this.transcriptPathCache.set(threadId, transcriptPath);
+
+    let st: fs.Stats;
+    try {
+      st = fs.statSync(transcriptPath);
+    } catch {
+      return null;
+    }
+
+    const ageMs = Date.now() - st.mtimeMs;
+    if (ageMs > 5 * 60 * 1000) return null;
+
+    const start = Math.max(0, st.size - 32 * 1024);
+    const len = st.size - start;
+    if (len <= 0) return null;
+    const fd = fs.openSync(transcriptPath, "r");
+    let tailText = "";
+    try {
+      const buf = Buffer.alloc(len);
+      fs.readSync(fd, buf, 0, len, start);
+      tailText = buf.toString("utf8");
+    } finally {
+      fs.closeSync(fd);
+    }
+
+    const detected = detectAgyTranscriptRunningState(tailText, ageMs);
+    if (!detected) return null;
+
+    return {
+      provider: "agy",
+      threadId,
+      stage: detected.stage,
+      statusText: detected.statusText,
+      lastActivityAt: st.mtimeMs,
+    };
   }
 
   async sendTurn(request: SendTurnRequest): Promise<SendTurnResult> {
@@ -703,6 +750,56 @@ function extractCleanUserRequest(raw: string): string {
   return raw
     .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/g, "")
     .trim();
+}
+
+/**
+ * Pure detector inspecting the tail lines of an Antigravity `transcript.jsonl` file
+ * to determine whether an external Antigravity Desktop / CLI turn is currently running.
+ */
+export function detectAgyTranscriptRunningState(
+  tailText: string,
+  mtimeAgeMs: number
+): { stage: "thinking" | "tool" | "streaming"; statusText: string } | null {
+  if (mtimeAgeMs > 5 * 60 * 1000) return null;
+  const lines = tailText.split(/\r?\n/);
+
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const raw = lines[i].trim();
+    if (!raw || !raw.startsWith("{")) continue;
+    let obj: Record<string, unknown>;
+    try {
+      obj = JSON.parse(raw);
+    } catch {
+      continue;
+    }
+
+    const type = String(obj.type ?? "");
+    const status = String(obj.status ?? "");
+    const toolCalls = Array.isArray(obj.tool_calls) ? obj.tool_calls : [];
+
+    if (type === "PLANNER_RESPONSE") {
+      if (status === "DONE" && toolCalls.length === 0) {
+        return null;
+      }
+      return {
+        stage: toolCalls.length > 0 ? "tool" : "thinking",
+        statusText:
+          toolCalls.length > 0
+            ? "Antigravity 外部运行中 · 执行工具"
+            : "Antigravity 外部运行中 · 思考中",
+      };
+    }
+
+    if (type === "USER_INPUT") {
+      return { stage: "thinking", statusText: "Antigravity 外部运行中 · 思考中" };
+    }
+
+    if (type === "GENERIC" || (status && status !== "DONE")) {
+      return { stage: "tool", statusText: "Antigravity 外部运行中 · 执行中" };
+    }
+  }
+
+  return null;
 }
 
 function normalizeAgyTurnId(raw: string): string {
