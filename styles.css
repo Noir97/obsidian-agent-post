@@ -1,12 +1,16 @@
 /* Agent Post — Refined Obsidian-native micro-UI styles (No Chat Sidebar) */
 
-.ap-inline-bar {
-  display: flex;
+.ap-inline-bar-host {
+  display: block;
+  margin: 12px 0 8px 0;
+}
+
+.ap-inline-bar-host > .ap-inline-bar {
+  display: flex !important;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  margin: 12px 0 6px 0;
-  padding: 11px 16px;
+  gap: 14px;
+  padding: 12px 16px;
   border-radius: 10px;
   border: 1px solid var(--background-modifier-border);
   background-color: var(--background-secondary);
@@ -14,15 +18,15 @@
   font-size: var(--font-ui-small);
 }
 
-.ap-inline-bar-running {
+.ap-inline-bar-host > .ap-inline-bar.ap-inline-bar-running {
   flex-direction: column;
   align-items: stretch;
-  gap: 10px;
-  padding: 13px 16px;
+  gap: 12px;
+  padding: 14px 16px;
 }
 
-.ap-inline-bar-external {
-  padding: 11px 16px;
+.ap-inline-bar-host > .ap-inline-bar.ap-inline-bar-external {
+  padding: 12px 16px;
 }
 
 .ap-bar-status-row {
@@ -90,16 +94,19 @@
 .ap-bar-actions {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   flex-shrink: 0;
 }
 
+.markdown-source-view .ap-inline-bar button.ap-inline-btn,
 .ap-inline-bar button.ap-inline-btn {
   height: auto;
-  padding: 6px 13px;
+  min-height: 30px;
+  padding: 6px 14px;
+  margin: 0;
   border-radius: 7px;
   border: 1px solid var(--background-modifier-border);
-  background: var(--background-primary);
+  background-color: var(--background-primary);
   color: var(--text-normal);
   box-shadow: none;
   cursor: pointer;
@@ -110,28 +117,33 @@
   transition: background-color 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
 }
 
+.markdown-source-view .ap-inline-bar button.ap-inline-btn:hover,
 .ap-inline-bar button.ap-inline-btn:hover {
-  background: var(--background-modifier-hover);
+  background-color: var(--background-modifier-hover);
 }
 
+.markdown-source-view .ap-inline-bar button.ap-inline-btn-primary,
 .ap-inline-bar button.ap-inline-btn-primary {
-  background: var(--interactive-accent);
+  background-color: var(--interactive-accent);
   color: var(--text-on-accent);
   border-color: transparent;
 }
 
+.markdown-source-view .ap-inline-bar button.ap-inline-btn-primary:hover,
 .ap-inline-bar button.ap-inline-btn-primary:hover {
-  background: var(--interactive-accent-hover);
+  background-color: var(--interactive-accent-hover);
 }
 
+.markdown-source-view .ap-inline-bar button.ap-inline-btn-danger,
 .ap-inline-bar button.ap-inline-btn-danger {
-  background: rgba(239, 68, 68, 0.08);
+  background-color: rgba(239, 68, 68, 0.08);
   border-color: rgba(239, 68, 68, 0.24);
   color: var(--text-error);
 }
 
+.markdown-source-view .ap-inline-bar button.ap-inline-btn-danger:hover,
 .ap-inline-bar button.ap-inline-btn-danger:hover {
-  background: rgba(239, 68, 68, 0.16);
+  background-color: rgba(239, 68, 68, 0.16);
   border-color: rgba(239, 68, 68, 0.42);
 }
 

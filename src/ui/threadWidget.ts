@@ -59,7 +59,13 @@ class DraftActionBarWidget extends WidgetType {
   }
 
   toDOM(): HTMLElement {
+    // Outer host wrapper absorbs CodeMirror 6's `display: block` rule on block widgets,
+    // keeping our inner `.ap-inline-bar` flex layout 100% intact across all Obsidian themes.
+    const host = document.createElement("div");
+    host.className = "ap-inline-bar-host";
+
     const wrap = document.createElement("div");
+    host.appendChild(wrap);
 
     if (this.isRunning) {
       wrap.className = "ap-inline-bar ap-inline-bar-running";
@@ -176,7 +182,7 @@ class DraftActionBarWidget extends WidgetType {
         this.callbacks.onCancelRun(this.filePath);
       };
 
-      return wrap;
+      return host;
     }
 
     if (this.isExternalRunning) {
@@ -222,7 +228,7 @@ class DraftActionBarWidget extends WidgetType {
       };
       wrap.appendChild(sendBtn);
 
-      return wrap;
+      return host;
     }
 
     // Idle state: airy, single-row bar with crisp primary CTA + secondary switcher
@@ -258,7 +264,7 @@ class DraftActionBarWidget extends WidgetType {
     hint.textContent = "勾选复选框或按 ⌘↵ 派发 · 草稿期绝不误触发";
     wrap.appendChild(hint);
 
-    return wrap;
+    return host;
   }
 
   ignoreEvent(): boolean {
