@@ -60,32 +60,66 @@ class DraftActionBarWidget extends WidgetType {
 
   toDOM(): HTMLElement {
     const wrap = document.createElement("div");
-    wrap.className = "ap-inline-bar";
 
     if (this.isRunning) {
+      wrap.className = "ap-inline-bar ap-inline-bar-running";
+
+      // Row 1: live spinner + truncated status text + elapsed timer + steer mode pill
+      const statusRow = document.createElement("div");
+      statusRow.className = "ap-bar-status-row";
+
+      const spinner = document.createElement("span");
+      spinner.className = "ap-bar-spinner";
+      statusRow.appendChild(spinner);
+
+      const status = document.createElement("span");
+      status.className = "ap-inline-status";
+      statusRow.appendChild(status);
+
+      const metaGroup = document.createElement("div");
+      metaGroup.className = "ap-bar-meta";
+
+      const elapsed = document.createElement("span");
+      elapsed.className = "ap-bar-elapsed";
+      metaGroup.appendChild(elapsed);
+
+      const modePill = document.createElement("span");
+      modePill.className = "ap-steer-mode-pill";
+      metaGroup.appendChild(modePill);
+
+      statusRow.appendChild(metaGroup);
+      wrap.appendChild(statusRow);
+
+      // Row 2: calm hint on left + right-aligned action buttons (never wraps awkwardly)
+      const actionRow = document.createElement("div");
+      actionRow.className = "ap-bar-action-row";
+
+      const hint = document.createElement("span");
+      hint.className = "ap-inline-hint";
+      hint.textContent = "在上方 ## @me 写字或贴图，按 ⌘↵ 即刻中途纠偏";
+      actionRow.appendChild(hint);
+
+      const btnGroup = document.createElement("div");
+      btnGroup.className = "ap-bar-actions";
+
+      const stopBtn = document.createElement("button");
+      stopBtn.className = "ap-inline-btn ap-inline-btn-danger";
+      stopBtn.textContent = "停止";
+      stopBtn.type = "button";
+      btnGroup.appendChild(stopBtn);
+
       const steerBtn = document.createElement("button");
-      steerBtn.className = "ap-inline-btn ap-inline-btn-primary";
-      steerBtn.textContent = "中途纠偏 (⌘↵)";
+      steerBtn.className = "ap-inline-btn ap-inline-btn-primary mod-cta";
+      steerBtn.textContent = "中途纠偏 ⌘↵";
       steerBtn.type = "button";
       steerBtn.onmousedown = (e) => {
         e.preventDefault();
         this.callbacks.onTriggerSend(this.filePath);
       };
-      wrap.appendChild(steerBtn);
+      btnGroup.appendChild(steerBtn);
 
-      const status = document.createElement("span");
-      status.className = "ap-inline-status";
-      wrap.appendChild(status);
-
-      const modePill = document.createElement("span");
-      modePill.className = "ap-steer-mode-pill";
-      wrap.appendChild(modePill);
-
-      const stopBtn = document.createElement("button");
-      stopBtn.className = "ap-inline-btn ap-inline-btn-danger ap-stop-btn";
-      stopBtn.textContent = "停止";
-      stopBtn.type = "button";
-      wrap.appendChild(stopBtn);
+      actionRow.appendChild(btnGroup);
+      wrap.appendChild(actionRow);
 
       const syncLiveState = () => {
         const cur = this.callbacks.getActiveRun(this.filePath);
@@ -94,7 +128,9 @@ class DraftActionBarWidget extends WidgetType {
           1,
           Math.round((Date.now() - cur.startedAt) / 1000)
         );
-        status.textContent = `⏳ ${cur.statusText} (${elapsedSec}s)`;
+        status.textContent = cur.statusText;
+        status.setAttribute("title", cur.statusText);
+        elapsed.textContent = formatElapsed(elapsedSec);
 
         if (cur.steerController) {
           modePill.style.display = "";
@@ -103,8 +139,8 @@ class DraftActionBarWidget extends WidgetType {
           modePill.setAttribute(
             "aria-label",
             isNative
-              ? "在上方 ## @me 写纠偏内容（支持贴图/双链），按 ⌘+Enter 或勾选复选框直接原生注入，不中断当前任务"
-              : "在上方 ## @me 写纠偏内容（支持贴图/双链），按 ⌘+Enter 或勾选复选框中止当前步骤并在同会话转向"
+              ? "Codex app-server 原生 turn/steer，不中断当前任务"
+              : "Antigravity ACP 中止当前步骤并在同会话立刻转向"
           );
         } else {
           modePill.style.display = "none";
@@ -124,7 +160,6 @@ class DraftActionBarWidget extends WidgetType {
         });
       }
 
-      // Live 1s ticker so long multi-step runs never look frozen
       const ticker = window.setInterval(() => {
         if (!wrap.isConnected) {
           window.clearInterval(ticker);
@@ -145,15 +180,26 @@ class DraftActionBarWidget extends WidgetType {
     }
 
     if (this.isExternalRunning) {
+      wrap.className = "ap-inline-bar ap-inline-bar-external";
+
+      const left = document.createElement("div");
+      left.className = "ap-bar-status-row";
+
+      const spinner = document.createElement("span");
+      spinner.className = "ap-bar-spinner";
+      left.appendChild(spinner);
+
       const status = document.createElement("span");
       status.className = "ap-inline-status";
+      left.appendChild(status);
+
       const renderExtStatus = () => {
         const cur = this.callbacks.getExternalRun?.(this.filePath);
         if (!cur) return;
-        status.textContent = `⏳ ${cur.statusText} · 完成后自动同步`;
+        status.textContent = `${cur.statusText} · 完成后自动同步`;
       };
       renderExtStatus();
-      wrap.appendChild(status);
+      wrap.appendChild(left);
 
       let unsubscribe: (() => void) | undefined;
       if (this.callbacks.subscribeActiveRuns) {
@@ -168,7 +214,7 @@ class DraftActionBarWidget extends WidgetType {
 
       const sendBtn = document.createElement("button");
       sendBtn.className = "ap-inline-btn";
-      sendBtn.textContent = "仍要发送 (⌘↵)";
+      sendBtn.textContent = "仍要发送 ⌘↵";
       sendBtn.type = "button";
       sendBtn.onmousedown = (e) => {
         e.preventDefault();
@@ -179,15 +225,21 @@ class DraftActionBarWidget extends WidgetType {
       return wrap;
     }
 
+    // Idle state: airy, single-row bar with crisp primary CTA + secondary switcher
+    wrap.className = "ap-inline-bar ap-inline-bar-idle";
+
+    const btnGroup = document.createElement("div");
+    btnGroup.className = "ap-bar-actions";
+
     const sendBtn = document.createElement("button");
-    sendBtn.className = "ap-inline-btn ap-inline-btn-primary";
-    sendBtn.textContent = "确认发送 (⌘↵)";
+    sendBtn.className = "ap-inline-btn ap-inline-btn-primary mod-cta";
+    sendBtn.textContent = "确认发送 ⌘↵";
     sendBtn.type = "button";
     sendBtn.onmousedown = (e) => {
       e.preventDefault();
       this.callbacks.onTriggerSend(this.filePath);
     };
-    wrap.appendChild(sendBtn);
+    btnGroup.appendChild(sendBtn);
 
     const switchBtn = document.createElement("button");
     switchBtn.className = "ap-inline-btn";
@@ -197,11 +249,13 @@ class DraftActionBarWidget extends WidgetType {
       e.preventDefault();
       this.callbacks.onSwitchTarget(this.filePath);
     };
-    wrap.appendChild(switchBtn);
+    btnGroup.appendChild(switchBtn);
+
+    wrap.appendChild(btnGroup);
 
     const hint = document.createElement("span");
     hint.className = "ap-inline-hint";
-    hint.textContent = "勾选上方复选框或按 ⌘+Enter 派发 · 写草稿期间绝不误触发";
+    hint.textContent = "勾选复选框或按 ⌘↵ 派发 · 草稿期绝不误触发";
     wrap.appendChild(hint);
 
     return wrap;
@@ -210,6 +264,13 @@ class DraftActionBarWidget extends WidgetType {
   ignoreEvent(): boolean {
     return true;
   }
+}
+
+function formatElapsed(sec: number): string {
+  if (sec < 60) return `${sec}s`;
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}m ${String(s).padStart(2, "0")}s`;
 }
 
 function buildDecorationsFromState(
