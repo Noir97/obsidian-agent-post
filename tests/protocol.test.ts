@@ -110,6 +110,62 @@ provider: agy
     expect(triggers[0].prompt).toContain("结合 [[方法论/因果推断]]");
   });
 
+  it("scopes draft-gate receiptKey to the current turn slot so repeating '我试试' / 'OK' in later turns never collides", () => {
+    const turn2 = `---
+type: agent-thread
+handle: AgentPostCoder
+provider: agy
+next_turn_seq: 2
+---
+
+### T001 · @AgentPostCoder · 2027-01-01 10:00
+%% ap:turn=agy_1 | provider=agy | from=@AgentPostCoder %%
+
+Done.
+
+---
+
+## @me
+
+我试试
+
+- [x] 发送给 @AgentPostCoder
+`;
+    const turn63 = `---
+type: agent-thread
+handle: AgentPostCoder
+provider: agy
+next_turn_seq: 63
+---
+
+### T062 · @AgentPostCoder · 2027-01-01 21:34
+%% ap:turn=agy_62 | provider=agy | from=@AgentPostCoder %%
+
+Done again.
+
+---
+
+## @me
+
+我试试
+
+- [x] 发送给 @AgentPostCoder
+`;
+    const opts = {
+      filePath: "Agent Post/Threads/AgentPostCoder.md",
+      autoTriggerHiddenComments: true,
+      knownHandles: new Set(["agentpostcoder"]),
+    };
+    const [r2a] = scanTriggers(turn2, opts);
+    const [r2b] = scanTriggers(turn2, opts);
+    const [r63] = scanTriggers(turn63, opts);
+
+    // Same turn scanned twice -> identical key (idempotent!)
+    expect(r2a.receiptKey).toBe(r2b.receiptKey);
+    // Same text ("我试试") in a later turn -> distinct key (never silently dropped!)
+    expect(r63.receiptKey).not.toBe(r2a.receiptKey);
+  });
+
   it("ignores code fences, blockquotes, and already-processed lines", () => {
     const doc = `---
 tags: [study]

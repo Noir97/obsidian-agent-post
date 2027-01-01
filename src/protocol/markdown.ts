@@ -341,9 +341,23 @@ export function scanTriggers(
       targets = [normalizeHandle(data.handle)];
     }
     if (targets.length > 0) {
+      // Scope draft-gate receiptKey to the current turn slot (next_turn_seq + last preceding
+      // turn heading/meta line) so repeating short messages like "我试试" / "好的" / "OK" / "?"
+      // in a later turn or consecutive mid-turn steer never collides with an old receipt,
+      // while repeated scans of the exact same un-committed draft stay 100% idempotent.
+      let lastPrecedingTurnMarker = "";
+      for (let ln = draftZone.separatorLine - 1; ln > fmEnd; ln--) {
+        const s = lines[ln].trim();
+        if (TURN_META_RE.test(s) || /^###\s+T\d{3,}\b/.test(s)) {
+          lastPrecedingTurnMarker = s;
+          break;
+        }
+      }
+      const turnEpoch = `${data.next_turn_seq ?? ""}|${lastPrecedingTurnMarker}`;
       const key = hashReceipt(
         "draft-gate",
         options.filePath,
+        turnEpoch,
         targets,
         draftZone.destination ?? "",
         draftZone.draftText
