@@ -1269,7 +1269,31 @@ export default class AgentPostPlugin extends Plugin {
   ): void {
     const view = this.app.workspace.getActiveViewOfType(MarkdownView);
     if (!view || view.file?.path !== filePath) return;
-    if (view.getMode() === "preview") return;
+    if (view.getMode() === "preview") {
+      const scroller = view.containerEl.querySelector<HTMLElement>(
+        ".markdown-preview-view"
+      );
+      const sizer = scroller?.querySelector<HTMLElement>(
+        ".markdown-preview-sizer"
+      );
+      if (!scroller || !sizer) return;
+      const blocks = Array.from(sizer.children).filter(
+        (el): el is HTMLElement =>
+          el instanceof HTMLElement &&
+          !el.classList.contains("markdown-preview-pusher") &&
+          !el.classList.contains("mod-footer") &&
+          el.getBoundingClientRect().height > 0
+      );
+      const lastEl = blocks[blocks.length - 1];
+      if (!lastEl) return;
+      const delta =
+        lastEl.getBoundingClientRect().bottom -
+        (scroller.getBoundingClientRect().bottom - 44);
+      if (Math.abs(delta) > 2) {
+        scroller.scrollTop = Math.max(0, scroller.scrollTop + delta);
+      }
+      return;
+    }
 
     const editor = view.editor;
     const lastLine = editor.lastLine();
@@ -1660,6 +1684,13 @@ export default class AgentPostPlugin extends Plugin {
           this.refreshStatusBar();
           if (this.app.workspace.getActiveFile()?.path === fp) {
             this.refreshActiveEditorWidgets();
+            const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+            if (view?.file?.path === fp && view.getMode() === "preview") {
+              window.setTimeout(
+                () => this.scrollActiveAgentDocToBottom(fp, false),
+                120
+              );
+            }
           }
           return;
         }

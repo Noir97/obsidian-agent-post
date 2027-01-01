@@ -10,6 +10,7 @@ import {
   evaluateHostOwnership,
   getPlatformLabel,
 } from "../src/registry/device";
+import { classifyExternalUpdateScrollAction } from "../src/ui/threadWidget";
 
 describe("v0.5.0 Mobile Client Dual-Mode Compatibility", () => {
   it("pure-JS sha256Hex matches Node crypto.createHash('sha256') byte-for-byte", () => {
@@ -113,6 +114,7 @@ describe("v0.5.0 Mobile Client Dual-Mode Compatibility", () => {
     const mockCm = {
       Decoration: { none: {}, widget: () => ({}) },
       EditorView: { decorations: { from: () => ({}) } },
+      ViewPlugin: { fromClass: () => ({}) },
       WidgetType: class {},
       keymap: { of: () => ({}) },
       Prec: { highest: (x: unknown) => x },
@@ -226,5 +228,55 @@ describe("v0.5.0 Mobile Client Dual-Mode Compatibility", () => {
 
     // ZERO Node builtin requires were ever invoked during bundle load, onload(), onLayoutReady(), or onunload()!
     expect(forbiddenNodeCalls).toEqual([]);
+  });
+
+  it("classifies external/iCloud sync updates to prevent snap-to-top while never fighting user edits", () => {
+    // 1. User typing/deleting -> never interfere
+    expect(
+      classifyExternalUpdateScrollAction({
+        isAgentDoc: true,
+        docChanged: true,
+        isUserEdit: true,
+        wasNearBottom: true,
+        wasCursorNearBottom: true,
+        prevScrollTop: 1200,
+      })
+    ).toBe("noop");
+
+    // 2. External/iCloud sync update while user was at the bottom waiting for reply -> pin to bottom
+    expect(
+      classifyExternalUpdateScrollAction({
+        isAgentDoc: true,
+        docChanged: true,
+        isUserEdit: false,
+        wasNearBottom: true,
+        wasCursorNearBottom: false,
+        prevScrollTop: 2400,
+      })
+    ).toBe("pin-bottom");
+
+    // 3. External/iCloud sync update while user was reading middle history -> restore scrollTop
+    expect(
+      classifyExternalUpdateScrollAction({
+        isAgentDoc: true,
+        docChanged: true,
+        isUserEdit: false,
+        wasNearBottom: false,
+        wasCursorNearBottom: false,
+        prevScrollTop: 900,
+      })
+    ).toBe("restore-scroll");
+
+    // 4. Normal non-Agent note -> noop
+    expect(
+      classifyExternalUpdateScrollAction({
+        isAgentDoc: false,
+        docChanged: true,
+        isUserEdit: false,
+        wasNearBottom: true,
+        wasCursorNearBottom: true,
+        prevScrollTop: 900,
+      })
+    ).toBe("noop");
   });
 });
