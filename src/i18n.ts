@@ -133,6 +133,11 @@ const ZH = {
   "steer.calloutTitle": "中途纠偏（{time} · {mode}）",
   "steer.modeNative": "原生 Steering",
   "steer.modeRedirect": "中止并转向",
+  "history.collapsedSummary": "已收起 {n} 轮更早对话（{first} – {last}）",
+  "history.expandMore": "展开 {n} 轮",
+  "history.expandAll": "全部展开",
+  "history.expandedSummary": "已展开全部 {n} 轮历史对话",
+  "history.collapseOlder": "收起旧对话",
 
   // Modals
   "modal.quickTitle": "新建或绑定 Agent",
@@ -210,6 +215,8 @@ const ZH = {
   "settings.pauseDesc": "开启后暂停所有复选框触发、隐藏批注与外部会话同步",
   "settings.pinRootName": "文件树自动置顶 Agent Post 文件夹",
   "settings.pinRootDesc": "将 Agent Post 根目录固定在左侧文件列表最上方（使用原生排序，随时可关闭）",
+  "settings.autoCollapseName": "长对话自动收起旧 Turn（保留最近轮数）",
+  "settings.autoCollapseDesc": "在 Live Preview 自动折叠更早的历史轮次以保持丝滑翻阅（不改动 Markdown 原文，0 表示关闭）",
   "settings.threadsFolderName": "Threads 会话目录",
   "settings.threadsFolderDesc": "每个命名 Agent 的 Append-Only 主档案所在目录",
   "settings.roomsFolderName": "Rooms 共享讨论室目录",
@@ -370,6 +377,11 @@ const EN: Record<MessageKey, string> = {
   "steer.calloutTitle": "Mid-turn Steering ({time} · {mode})",
   "steer.modeNative": "Native Steering",
   "steer.modeRedirect": "Cancel & Redirect",
+  "history.collapsedSummary": "{n} earlier turns collapsed ({first} – {last})",
+  "history.expandMore": "Show {n} more",
+  "history.expandAll": "Expand all",
+  "history.expandedSummary": "Showing all {n} turns",
+  "history.collapseOlder": "Collapse older",
 
   // Modals
   "modal.quickTitle": "New or Bind Agent",
@@ -447,6 +459,8 @@ const EN: Record<MessageKey, string> = {
   "settings.pauseDesc": "Pauses checkbox triggers, hidden comments, and external thread sync",
   "settings.pinRootName": "Pin Agent Post Folder to Top",
   "settings.pinRootDesc": "Keeps the Agent Post root folder at the top of the File Explorer using native sorting",
+  "settings.autoCollapseName": "Auto-Collapse Older Turns (Keep Recent N)",
+  "settings.autoCollapseDesc": "Folds earlier turns in Live Preview so long threads stay effortless to scroll (Markdown untouched; 0 disables)",
   "settings.threadsFolderName": "Threads Folder",
   "settings.threadsFolderDesc": "Folder storing each named Agent's append-only Markdown thread",
   "settings.roomsFolderName": "Rooms Folder",

@@ -13,6 +13,7 @@ import {
 } from "../src/registry/device";
 import {
   classifyExternalUpdateScrollAction,
+  computeTurnCollapsePlan,
   findHiddenProtocolMetaRanges,
 } from "../src/ui/threadWidget";
 import {
@@ -360,5 +361,37 @@ describe("v0.5.0 Mobile Client Dual-Mode Compatibility", () => {
     } finally {
       (globalThis as Record<string, unknown>).window = prevWindow;
     }
+  });
+
+  it("computes older-turn collapse plan grouping user+agent headings by turn number", () => {
+    const turns = Array.from({ length: 10 }, (_, idx) => {
+      const code = `T${String(idx + 1).padStart(3, "0")}`;
+      return [
+        `### ${code} · @me · 2027-01-01 21:0${idx}`,
+        `%% ap:turn=u_${idx + 1} %%`,
+        "",
+        `Question ${idx + 1}`,
+        "",
+        `### ${code} · @Architect · 2027-01-01 21:0${idx}`,
+        `%% ap:turn=a_${idx + 1} %%`,
+        "",
+        `Answer ${idx + 1}`,
+      ].join("\n");
+    }).join("\n\n");
+
+    const doc = `---\ntype: agent-thread\nhandle: Architect\n---\n\n# @Architect\n\n${turns}\n\n---\n\n## @me\n\n\n\n- [ ] 发送给 @Architect\n`;
+
+    const plan = computeTurnCollapsePlan(doc, 6);
+    expect(plan).not.toBeNull();
+    expect(plan!.totalTurnCount).toBe(10);
+    expect(plan!.hiddenTurnCount).toBe(4);
+    expect(plan!.firstTurnCode).toBe("T001");
+    expect(plan!.lastHiddenTurnCode).toBe("T004");
+    expect(doc.slice(plan!.from, plan!.from + 8)).toBe("### T001");
+    expect(doc.slice(plan!.to + 1, plan!.to + 9)).toBe("### T005");
+
+    // Keeping >= total turns or 0 disables collapse cleanly
+    expect(computeTurnCollapsePlan(doc, 10)).toBeNull();
+    expect(computeTurnCollapsePlan(doc, 0)).toBeNull();
   });
 });

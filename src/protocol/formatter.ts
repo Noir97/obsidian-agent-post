@@ -157,7 +157,7 @@ export function renderDraftZone(defaultHandle: string): string {
 }
 
 export function renderDraftZoneRaw(targetExpression: string): string {
-  return `---\n\n## @me\n\n\n- [ ] 发送给 ${targetExpression}`;
+  return `---\n\n## @me\n\n\n\n- [ ] 发送给 ${targetExpression}`;
 }
 
 export interface CommitUserTurnOptions {

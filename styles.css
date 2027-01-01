@@ -616,3 +616,78 @@
   white-space: normal;
   line-height: 1.4;
 }
+
+/* Collapsible earlier-turns history banner in Live Preview */
+.ap-history-fold-host {
+  margin: 6px 0 14px;
+}
+
+.ap-history-fold-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 12px;
+  border-radius: 8px;
+  border: 1px dashed var(--background-modifier-border);
+  background: var(--background-secondary);
+  font-size: 12px;
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.ap-history-fold-bar-expanded {
+  border-style: solid;
+  background: transparent;
+  padding: 4px 10px;
+}
+
+.ap-history-fold-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ap-history-fold-summary:hover {
+  color: var(--text-normal);
+}
+
+.ap-history-fold-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.ap-history-fold-btn {
+  padding: 2px 9px;
+  height: 24px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  color: var(--text-muted);
+}
+
+.ap-history-fold-btn:hover {
+  color: var(--text-normal);
+  border-color: var(--background-modifier-border-hover);
+}
+
+.is-mobile .ap-history-fold-bar {
+  flex-wrap: wrap;
+  padding: 8px 10px;
+}
+
+.is-mobile .ap-history-fold-btn {
+  height: 30px;
+  padding: 4px 10px;
+  font-size: 12px;
+}

@@ -266,6 +266,7 @@ export interface AgentPostSettings {
   paused: boolean;
   defaultAutoRelayMaxHops: number;
   pinRootFolderTop: boolean;
+  autoCollapseKeepTurns: number;
   uiLanguage: LocalePreference;
   defaultHostId: string;
   knownHosts: Record<string, KnownHostRecord>;
@@ -298,6 +299,7 @@ export const DEFAULT_SETTINGS: AgentPostSettings = {
   paused: false,
   defaultAutoRelayMaxHops: 4,
   pinRootFolderTop: true,
+  autoCollapseKeepTurns: 6,
   uiLanguage: "auto",
   defaultHostId: "",
   knownHosts: {},

@@ -346,6 +346,7 @@ export default class AgentPostPlugin extends Plugin {
         getExternalRun: (fp) => this.syncEngine.getExternalRunForFile(fp),
         getRemoteOwnerLabel: (fp) => this.getRemoteOwnerLabelForFile(fp),
         getRemoteRunningOwner: (fp) => this.getRemoteRunningOwnerForFile(fp),
+        getAutoCollapseKeepTurns: () => this.settings.autoCollapseKeepTurns ?? 6,
         isMobile: () => this.isMobileClient,
         livePreviewField: editorLivePreviewField,
         subscribeActiveRuns: (listener) => {
@@ -681,6 +682,7 @@ export default class AgentPostPlugin extends Plugin {
 
   refreshStatusBar(): void {
     this.fileExplorerBadges?.scheduleRefresh();
+    this.refreshActiveEditorWidgets();
     if (!this.statusBarEl) return;
     if (this.settings.paused) {
       this.statusBarEl.setText(t("status.paused"));

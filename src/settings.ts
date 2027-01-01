@@ -173,6 +173,23 @@ export class AgentPostSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
+      .setName(t("settings.autoCollapseName"))
+      .setDesc(t("settings.autoCollapseDesc"))
+      .addText((input) =>
+        input
+          .setPlaceholder("6")
+          .setValue(String(this.plugin.settings.autoCollapseKeepTurns ?? 6))
+          .onChange(async (val) => {
+            const n = Number(val);
+            if (!Number.isNaN(n) && n >= 0) {
+              this.plugin.settings.autoCollapseKeepTurns = Math.floor(n);
+              await this.plugin.saveSettings();
+              this.plugin.refreshStatusBar();
+            }
+          })
+      );
+
+    new Setting(containerEl)
       .setName(t("settings.threadsFolderName"))
       .setDesc(t("settings.threadsFolderDesc"))
       .addText((input) =>

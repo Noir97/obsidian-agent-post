@@ -719,7 +719,7 @@ status: idle
     const midDoc = await vault.read(threadPath);
     expect(midDoc).toContain("### T001 · @me · ");
     expect(midDoc).toContain("帮我重构整个模块");
-    expect(midDoc).toContain("---\n\n## @me\n\n\n- [ ] 发送给 @架构师");
+    expect(midDoc).toContain("---\n\n## @me\n\n\n\n- [ ] 发送给 @架构师");
     expect(splitFrontmatter(midDoc).data.status).toBe("running");
 
     // 2. External sync must NOT inject partial turns while this file is actively running

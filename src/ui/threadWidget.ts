@@ -27,6 +27,7 @@ export interface ThreadWidgetCallbacks {
   getExternalRun?: (filePath: string) => ExternalActiveRun | undefined;
   getRemoteOwnerLabel?: (filePath: string) => string | null;
   getRemoteRunningOwner?: (filePath: string) => string | null;
+  getAutoCollapseKeepTurns?: () => number;
   isMobile?: () => boolean;
   livePreviewField?: StateField<boolean>;
   subscribeActiveRuns?: (listener: () => void) => () => void;
@@ -779,9 +780,358 @@ export function findHiddenProtocolMetaRanges(docText: string): HiddenMetaRange[]
   return ranges;
 }
 
+const TURN_HEADING_LINE_RE = /^###\s+(T\d{3,})\b/;
+const expandMoreTurnsEffect = StateEffect.define<number>();
+const toggleAllTurnsEffect = StateEffect.define<boolean>();
+
+export interface TurnCollapsePlan {
+  from: number;
+  to: number;
+  firstTurnStart: number;
+  hiddenTurnCount: number;
+  totalTurnCount: number;
+  firstTurnCode: string;
+  lastHiddenTurnCode: string;
+}
+
+/**
+ * Pure helper computing which older turns in an Agent Thread / Room should be
+ * collapsed in Live Preview while keeping the latest `keepTurns` turn groups open.
+ * Consecutive headings sharing the same turn number (e.g. `T055 · @me` + `T055 · @Agent`)
+ * count as a single turn group.
+ */
+export function computeTurnCollapsePlan(
+  docText: string,
+  keepTurns: number
+): TurnCollapsePlan | null {
+  if (!Number.isFinite(keepTurns) || keepTurns <= 0) return null;
+  const head = docText.slice(0, 600);
+  if (
+    !head.includes("type: agent-thread") &&
+    !head.includes("type: agent-room")
+  ) {
+    return null;
+  }
+
+  const lines = docText.split("\n");
+  const groups: Array<{ code: string; startLine: number; startOffset: number }> = [];
+  let offset = 0;
+  let inFence: string | null = null;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    const fenceMatch = /^(`{3,}|~{3,})/.exec(trimmed);
+    if (fenceMatch) {
+      if (!inFence) inFence = fenceMatch[1][0];
+      else if (trimmed.startsWith(inFence.repeat(3))) inFence = null;
+    } else if (!inFence) {
+      const m = TURN_HEADING_LINE_RE.exec(line);
+      if (m) {
+        const code = m[1];
+        const prev = groups[groups.length - 1];
+        if (!prev || prev.code !== code) {
+          groups.push({ code, startLine: i, startOffset: offset });
+        }
+      }
+    }
+    offset += line.length + 1;
+  }
+
+  if (groups.length <= keepTurns) return null;
+
+  const hiddenCount = groups.length - keepTurns;
+  const firstHidden = groups[0];
+  const lastHidden = groups[hiddenCount - 1];
+  const firstVisible = groups[hiddenCount];
+  // End the block replacement cleanly on the line right before the first visible turn
+  // (excluding the final `\n` before `### Txxx`) so CM6 block replace renders zero extra gap.
+  const to = Math.max(firstHidden.startOffset, firstVisible.startOffset - 1);
+  if (to <= firstHidden.startOffset) return null;
+
+  return {
+    from: firstHidden.startOffset,
+    to,
+    firstTurnStart: firstHidden.startOffset,
+    hiddenTurnCount: hiddenCount,
+    totalTurnCount: groups.length,
+    firstTurnCode: firstHidden.code,
+    lastHiddenTurnCode: lastHidden.code,
+  };
+}
+
+class TurnHistoryFoldWidget extends WidgetType {
+  constructor(
+    private mode: "collapsed" | "expanded",
+    private hiddenCount: number,
+    private totalCount: number,
+    private firstCode: string,
+    private lastHiddenCode: string
+  ) {
+    super();
+  }
+
+  eq(other: TurnHistoryFoldWidget): boolean {
+    return (
+      this.mode === other.mode &&
+      this.hiddenCount === other.hiddenCount &&
+      this.totalCount === other.totalCount &&
+      this.firstCode === other.firstCode &&
+      this.lastHiddenCode === other.lastHiddenCode
+    );
+  }
+
+  toDOM(view: EditorView): HTMLElement {
+    const host = document.createElement("div");
+    host.className = "ap-history-fold-host";
+
+    const bar = document.createElement("div");
+    bar.className =
+      this.mode === "collapsed"
+        ? "ap-history-fold-bar"
+        : "ap-history-fold-bar ap-history-fold-bar-expanded";
+    host.appendChild(bar);
+
+    const summary = document.createElement("span");
+    summary.className = "ap-history-fold-summary";
+
+    const actions = document.createElement("div");
+    actions.className = "ap-history-fold-actions";
+
+    if (this.mode === "collapsed") {
+      summary.textContent = `▸ ${t("history.collapsedSummary", {
+        n: this.hiddenCount,
+        first: this.firstCode,
+        last: this.lastHiddenCode,
+      })}`;
+      summary.addEventListener("click", (e) => {
+        e.preventDefault();
+        if (this.hiddenCount <= 10) {
+          view.dispatch({ effects: toggleAllTurnsEffect.of(true) });
+        } else {
+          view.dispatch({ effects: expandMoreTurnsEffect.of(10) });
+        }
+      });
+
+      if (this.hiddenCount > 10) {
+        const moreBtn = document.createElement("button");
+        moreBtn.type = "button";
+        moreBtn.className = "ap-history-fold-btn";
+        moreBtn.textContent = t("history.expandMore", { n: 10 });
+        bindButtonTap(moreBtn, () => {
+          view.dispatch({ effects: expandMoreTurnsEffect.of(10) });
+        });
+        actions.appendChild(moreBtn);
+      }
+
+      const allBtn = document.createElement("button");
+      allBtn.type = "button";
+      allBtn.className = "ap-history-fold-btn";
+      allBtn.textContent = t("history.expandAll");
+      bindButtonTap(allBtn, () => {
+        view.dispatch({ effects: toggleAllTurnsEffect.of(true) });
+      });
+      actions.appendChild(allBtn);
+    } else {
+      summary.textContent = `▾ ${t("history.expandedSummary", {
+        n: this.totalCount,
+      })}`;
+      const collapseBtn = document.createElement("button");
+      collapseBtn.type = "button";
+      collapseBtn.className = "ap-history-fold-btn";
+      collapseBtn.textContent = t("history.collapseOlder");
+      bindButtonTap(collapseBtn, () => {
+        view.dispatch({ effects: toggleAllTurnsEffect.of(false) });
+      });
+      actions.appendChild(collapseBtn);
+    }
+
+    bar.appendChild(summary);
+    bar.appendChild(actions);
+    return host;
+  }
+
+  ignoreEvent(): boolean {
+    return true;
+  }
+}
+
+interface TurnFoldFieldState {
+  extraVisibleTurns: number;
+  expandedAll: boolean;
+  collapsedRange: { from: number; to: number } | null;
+  decorations: DecorationSet;
+}
+
+function computeTurnFoldFieldState(
+  state: EditorState,
+  callbacks: ThreadWidgetCallbacks,
+  extraVisibleTurns: number,
+  expandedAll: boolean
+): TurnFoldFieldState {
+  const isLivePreview =
+    callbacks.livePreviewField !== undefined
+      ? state.field(callbacks.livePreviewField, false) === true
+      : false;
+  const baseKeep = callbacks.getAutoCollapseKeepTurns?.() ?? 6;
+  if (!isLivePreview || baseKeep <= 0) {
+    return {
+      extraVisibleTurns,
+      expandedAll,
+      collapsedRange: null,
+      decorations: Decoration.none,
+    };
+  }
+
+  const docText = state.doc.toString();
+  const basePlan = computeTurnCollapsePlan(docText, baseKeep);
+  if (!basePlan) {
+    return {
+      extraVisibleTurns: 0,
+      expandedAll: false,
+      collapsedRange: null,
+      decorations: Decoration.none,
+    };
+  }
+
+  if (expandedAll) {
+    const builder = new RangeSetBuilder<Decoration>();
+    builder.add(
+      basePlan.firstTurnStart,
+      basePlan.firstTurnStart,
+      Decoration.widget({
+        widget: new TurnHistoryFoldWidget(
+          "expanded",
+          0,
+          basePlan.totalTurnCount,
+          basePlan.firstTurnCode,
+          basePlan.lastHiddenTurnCode
+        ),
+        block: true,
+        side: -1,
+      })
+    );
+    return {
+      extraVisibleTurns,
+      expandedAll: true,
+      collapsedRange: null,
+      decorations: builder.finish(),
+    };
+  }
+
+  const effectiveKeep = baseKeep + Math.max(0, extraVisibleTurns);
+  const plan = computeTurnCollapsePlan(docText, effectiveKeep);
+  if (!plan) {
+    // User expanded enough batches to reveal all turns -> show compact re-collapse bar
+    const builder = new RangeSetBuilder<Decoration>();
+    builder.add(
+      basePlan.firstTurnStart,
+      basePlan.firstTurnStart,
+      Decoration.widget({
+        widget: new TurnHistoryFoldWidget(
+          "expanded",
+          0,
+          basePlan.totalTurnCount,
+          basePlan.firstTurnCode,
+          basePlan.lastHiddenTurnCode
+        ),
+        block: true,
+        side: -1,
+      })
+    );
+    return {
+      extraVisibleTurns,
+      expandedAll: true,
+      collapsedRange: null,
+      decorations: builder.finish(),
+    };
+  }
+
+  // If user's cursor / search / #Txxx wikilink lands inside the collapsed range, auto-expand!
+  const selHead = state.selection.main.head;
+  if (selHead > plan.from && selHead < plan.to) {
+    return computeTurnFoldFieldState(state, callbacks, extraVisibleTurns, true);
+  }
+
+  const builder = new RangeSetBuilder<Decoration>();
+  builder.add(
+    plan.from,
+    plan.to,
+    Decoration.replace({
+      widget: new TurnHistoryFoldWidget(
+        "collapsed",
+        plan.hiddenTurnCount,
+        plan.totalTurnCount,
+        plan.firstTurnCode,
+        plan.lastHiddenTurnCode
+      ),
+      block: true,
+    })
+  );
+
+  return {
+    extraVisibleTurns,
+    expandedAll: false,
+    collapsedRange: { from: plan.from, to: plan.to },
+    decorations: builder.finish(),
+  };
+}
+
+function createTurnHistoryFoldField(callbacks: ThreadWidgetCallbacks) {
+  return StateField.define<TurnFoldFieldState>({
+    create(state) {
+      return computeTurnFoldFieldState(state, callbacks, 0, false);
+    },
+    update(prev, tr) {
+      let extra = prev.extraVisibleTurns;
+      let expandedAll = prev.expandedAll;
+      let forced = false;
+
+      for (const eff of tr.effects) {
+        if (eff.is(expandMoreTurnsEffect)) {
+          extra += eff.value;
+          expandedAll = false;
+          forced = true;
+        } else if (eff.is(toggleAllTurnsEffect)) {
+          expandedAll = eff.value;
+          if (!expandedAll) extra = 0;
+          forced = true;
+        } else if (eff.is(refreshThreadWidgetEffect)) {
+          forced = true;
+        }
+      }
+
+      const lpChanged =
+        callbacks.livePreviewField !== undefined &&
+        tr.startState.field(callbacks.livePreviewField, false) !==
+          tr.state.field(callbacks.livePreviewField, false);
+
+      // Auto-expand if selection jumped into the currently collapsed range (e.g. Cmd+F or [[#T012]])
+      const selJumpedInside =
+        Boolean(tr.selection) &&
+        prev.collapsedRange !== null &&
+        tr.state.selection.main.head > prev.collapsedRange.from &&
+        tr.state.selection.main.head < prev.collapsedRange.to;
+
+      if (forced || tr.docChanged || lpChanged || selJumpedInside) {
+        return computeTurnFoldFieldState(
+          tr.state,
+          callbacks,
+          extra,
+          selJumpedInside ? true : expandedAll
+        );
+      }
+      return prev;
+    },
+    provide: (field) =>
+      EditorView.decorations.from(field, (s) => s.decorations),
+  });
+}
+
 function buildHiddenProtocolMetaDecorations(
   state: EditorState,
-  livePreviewField?: StateField<boolean>
+  livePreviewField?: StateField<boolean>,
+  collapsedRange?: { from: number; to: number } | null
 ): DecorationSet {
   // Only hide in Live Preview; keep raw Markdown 100% visible in Source Mode.
   const isLivePreview =
@@ -796,6 +1146,14 @@ function buildHiddenProtocolMetaDecorations(
 
   for (let ln = 1; ln <= doc.lines; ln++) {
     const line = doc.line(ln);
+    // Skip lines already covered by the collapsed older-turns block widget to prevent overlapping replaces
+    if (
+      collapsedRange &&
+      line.from >= collapsedRange.from &&
+      line.to <= collapsedRange.to
+    ) {
+      continue;
+    }
     const text = line.text;
     if (!text.includes("%%") || !text.includes("ap:")) continue;
 
@@ -824,20 +1182,40 @@ function buildHiddenProtocolMetaDecorations(
   return builder.finish();
 }
 
-function createHiddenProtocolMetaField(livePreviewField?: StateField<boolean>) {
+function createHiddenProtocolMetaField(
+  livePreviewField?: StateField<boolean>,
+  turnFoldField?: StateField<TurnFoldFieldState>
+) {
   return StateField.define<DecorationSet>({
     create(state) {
-      return buildHiddenProtocolMetaDecorations(state, livePreviewField);
+      const collapsed = turnFoldField
+        ? state.field(turnFoldField, false)?.collapsedRange ?? null
+        : null;
+      return buildHiddenProtocolMetaDecorations(state, livePreviewField, collapsed);
     },
     update(decorations, tr) {
+      const prevCollapsed = turnFoldField
+        ? tr.startState.field(turnFoldField, false)?.collapsedRange ?? null
+        : null;
+      const nextCollapsed = turnFoldField
+        ? tr.state.field(turnFoldField, false)?.collapsedRange ?? null
+        : null;
+      const foldChanged =
+        prevCollapsed?.from !== nextCollapsed?.from ||
+        prevCollapsed?.to !== nextCollapsed?.to;
       if (
         tr.docChanged ||
         tr.selection ||
+        foldChanged ||
         (livePreviewField !== undefined &&
           tr.startState.field(livePreviewField, false) !==
             tr.state.field(livePreviewField, false))
       ) {
-        return buildHiddenProtocolMetaDecorations(tr.state, livePreviewField);
+        return buildHiddenProtocolMetaDecorations(
+          tr.state,
+          livePreviewField,
+          nextCollapsed
+        );
       }
       return decorations;
     },
@@ -896,9 +1274,12 @@ export function createThreadActionBarExtension(
     ])
   );
 
+  const turnFoldField = createTurnHistoryFoldField(callbacks);
+
   return [
     widgetField,
-    createHiddenProtocolMetaField(callbacks.livePreviewField),
+    turnFoldField,
+    createHiddenProtocolMetaField(callbacks.livePreviewField, turnFoldField),
     sendKeymap,
     createExternalUpdateScrollGuard(),
   ];
