@@ -222,7 +222,6 @@ describe("End-to-End Relay & Cross-Agent Workflows", () => {
         handle: "架构师",
         provider: "agy",
         threadId: "agy_arch_1",
-        relayMode: "human-gated",
       })
         .replace("## @me\n\n\n", "## @me\n\n设计幂等锁，并向 @审查官 提审。\n\n")
         .replace("- [ ] 发送给 @架构师", "- [x] 发送给 @架构师")
@@ -252,10 +251,8 @@ describe("End-to-End Relay & Cross-Agent Workflows", () => {
       contacts,
       new ReceiptStore(),
       { codex, agy },
-      () => DEFAULT_SETTINGS
+      () => ({ ...DEFAULT_SETTINGS, autoRelayEnabled: false })
     );
-
-    // Step 1: @架构师 responds and leaves an UNCHECKED delegation to @审查官 -> Codex is NOT called yet!
     await relay.processFile(archPath);
     expect(agy.calls).toHaveLength(1);
     expect(codex.calls).toHaveLength(0);
@@ -295,8 +292,6 @@ describe("End-to-End Relay & Cross-Agent Workflows", () => {
     const roomDoc = renderNewRoomDocument({
       title: "对抗评审",
       participants: ["甲", "乙"],
-      relayMode: "auto-bounded",
-      maxHops: 2,
     })
       .replace("## @me\n\n\n", "## @me\n\n开始讨论！\n\n")
       .replace("- [ ] 发送给 @甲 @乙", "- [x] 发送给 @甲");
@@ -313,7 +308,7 @@ describe("End-to-End Relay & Cross-Agent Workflows", () => {
       contacts,
       new ReceiptStore(),
       { codex, agy },
-      () => DEFAULT_SETTINGS
+      () => ({ ...DEFAULT_SETTINGS, autoRelayEnabled: true, defaultAutoRelayMaxHops: 2 })
     );
 
     await relay.processFile(roomPath);

@@ -9,8 +9,6 @@ export type ThreadStatus =
   | "idle"
   | "error";
 
-export type RelayMode = "human-gated" | "auto-bounded";
-
 export type SyncMode = "append_from_now" | "recent" | "full";
 
 export type AgyAppSource = "cli" | "desktop-app";
@@ -53,9 +51,6 @@ export interface AgentDocFrontmatter {
   artifacts_dir?: string;
   envelope_hash?: string;
   status?: ThreadStatus;
-  relay_mode?: RelayMode;
-  max_hops?: number;
-  relay_allow?: string[];
   participants?: string[];
   last_synced_turn?: string;
   next_turn_seq?: number;

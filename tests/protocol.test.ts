@@ -583,12 +583,8 @@ relay_allow: [PA Eval, PA Coder]
 type: agent-room
 participants: [PAEval, PACoder]
 status: idle
-relay_mode: auto-bounded
-max_hops: 4
-relay_allow: [PAEval, PACoder]
 next_turn_seq: 1
 updated: "2026-12-31 16:15"
-tags: [agent-room]
 ---
 
 # PA Dev Room
@@ -605,13 +601,11 @@ tags: [agent-room]
     updated = syncRoomRenamedHandle(updated, "PACoder", "PA Coder");
     const parsed = splitFrontmatter(updated);
     expect(parsed.data.participants).toEqual(["PA Eval", "PA Coder"]);
-    expect(parsed.data.relay_allow).toEqual(["PA Eval", "PA Coder"]);
     expect(updated).toContain("- [ ] 发送给 @PA Eval @PA Coder");
 
     const withNewMember = updateRoomParticipants(
       updated,
       ["PA Eval", "PA Coder", "AgentPostCoder"],
-      "human-gated",
       "2026-12-31 16:30"
     );
     const parsed2 = splitFrontmatter(withNewMember);
@@ -620,12 +614,6 @@ tags: [agent-room]
       "PA Coder",
       "AgentPostCoder",
     ]);
-    expect(parsed2.data.relay_allow).toEqual([
-      "PA Eval",
-      "PA Coder",
-      "AgentPostCoder",
-    ]);
-    expect(parsed2.data.relay_mode).toBe("human-gated");
     expect(withNewMember).toContain(
       "- [ ] 发送给 @PA Eval @PA Coder @AgentPostCoder"
     );

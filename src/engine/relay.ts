@@ -667,10 +667,7 @@ export class RelayEngine implements RunQuery {
             mode: envelopeMode,
             roomParticipants,
             hop: trigger.hop,
-            maxHops:
-              typeof sourceMeta.max_hops === "number"
-                ? sourceMeta.max_hops
-                : settings.defaultAutoRelayMaxHops,
+            maxHops: settings.defaultAutoRelayMaxHops,
             forkSeedContext,
             artifactsDir: effectiveArtifactsDir,
           });
@@ -723,27 +720,19 @@ export class RelayEngine implements RunQuery {
               )
           );
 
-          const relayMode =
-            sourceMeta.relay_mode ??
-            (settings.autoRelayEnabled !== false ? "auto-bounded" : "human-gated");
-          const maxHops =
-            typeof sourceMeta.max_hops === "number"
-              ? sourceMeta.max_hops
-              : settings.defaultAutoRelayMaxHops;
+          const autoRelayEnabled = settings.autoRelayEnabled !== false;
+          const maxHops = settings.defaultAutoRelayMaxHops;
           const allowList = new Set(
-            (
-              (Array.isArray(sourceMeta.relay_allow) &&
-              sourceMeta.relay_allow.length > 0
-                ? sourceMeta.relay_allow
-                : sourceMeta.participants) ?? []
-            ).map((h) => String(h).toLowerCase())
+            (Array.isArray(sourceMeta.participants) ? sourceMeta.participants : []).map(
+              (h) => String(h).toLowerCase()
+            )
           );
 
           for (const pr of pendingRelays) {
             for (const nextTarget of pr.targets) {
               const nextHop = trigger.hop + 1;
               const canAutoRelay =
-                relayMode === "auto-bounded" &&
+                autoRelayEnabled &&
                 nextHop <= maxHops &&
                 (allowList.size === 0 || allowList.has(nextTarget.toLowerCase()));
               if (canAutoRelay) {

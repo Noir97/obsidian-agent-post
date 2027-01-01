@@ -1228,8 +1228,6 @@ export default class AgentPostPlugin extends Plugin {
     const currentParticipants = Array.isArray(data.participants)
       ? data.participants.map((p) => String(p).trim().replace(/^@+/, "")).filter(Boolean)
       : [];
-    const currentRelayMode =
-      data.relay_mode === "human-gated" ? "human-gated" : "auto-bounded";
     const roomTitle =
       filePath.split("/").pop()?.replace(/\.md$/i, "") ?? filePath;
 
@@ -1237,11 +1235,10 @@ export default class AgentPostPlugin extends Plugin {
       this.app,
       roomTitle,
       currentParticipants,
-      currentRelayMode,
       this.contacts.listAll(true),
-      async ({ participants, relayMode }) => {
+      async ({ participants }) => {
         await this.vaultBridge.process(filePath, (doc) =>
-          updateRoomParticipants(doc, participants, relayMode)
+          updateRoomParticipants(doc, participants)
         );
         this.refreshStatusBar();
         new Notice(

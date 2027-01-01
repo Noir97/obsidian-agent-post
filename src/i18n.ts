@@ -178,12 +178,10 @@ const ZH = {
   "modal.switchTargetPlaceholder": "选择本轮发送目标 @Agent...",
 
   "modal.manageRoomTitle": "管理讨论室成员 · {title}",
-  "modal.manageRoomDesc": "勾选要拉入讨论室的 Agent（取消勾选即可移出），保存后会同步更新 participants、relay_allow 和底部发送目标。",
+  "modal.manageRoomDesc": "勾选要拉入讨论室的 Agent（取消勾选即可移出），保存后会同步更新 participants 和底部发送目标。",
   "modal.manageRoomNamed": "命名 Agent",
   "modal.manageRoomBuiltins": "通用内置 Agent",
   "modal.saveMembersBtn": "保存成员设置",
-  "modal.autoRelay": "启用有界自动接力 (auto-bounded)",
-  "modal.autoRelayDesc": "开启后允许受邀成员在 max_hops 内自动互相接力，无需每轮手动点勾放行",
 
   "modal.renameTitle": "重命名 Agent (@{handle})",
   "modal.renameDesc": "将同步更新文件名、Frontmatter handle、文末发送复选框、讨论室成员以及全库双链引用。",
@@ -426,12 +424,10 @@ const EN: Record<MessageKey, string> = {
   "modal.switchTargetPlaceholder": "Select target @Agent for this turn...",
 
   "modal.manageRoomTitle": "Manage Room Members · {title}",
-  "modal.manageRoomDesc": "Toggle Agents to invite or remove; updates participants, relay_allow, and the bottom send checkbox.",
+  "modal.manageRoomDesc": "Toggle Agents to invite or remove; updates participants and the bottom send checkbox.",
   "modal.manageRoomNamed": "Named Agents",
   "modal.manageRoomBuiltins": "Built-in Agents",
   "modal.saveMembersBtn": "Save Members",
-  "modal.autoRelay": "Enable bounded auto-relay (auto-bounded)",
-  "modal.autoRelayDesc": "Allows invited Agents to relay automatically within max_hops without manual approval",
 
   "modal.renameTitle": "Rename Agent (@{handle})",
   "modal.renameDesc": "Updates file name, frontmatter handle, bottom checkbox, Room memberships, and Vault wikilinks.",

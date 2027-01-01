@@ -10,7 +10,6 @@ import {
   ExternalThreadSummary,
   KnownHostRecord,
   ProviderId,
-  RelayMode,
   SyncMode,
 } from "../types";
 import { t } from "../i18n";
@@ -328,7 +327,6 @@ export class ContactPickerModal extends FuzzySuggestModal<AgentContact> {
 export class NewRoomModal extends Modal {
   private title = "";
   private selected = new Set<string>();
-  private autoBounded = false;
 
   constructor(
     app: App,
@@ -336,7 +334,6 @@ export class NewRoomModal extends Modal {
     private onSubmit: (opts: {
       title: string;
       participants: string[];
-      autoBounded: boolean;
     }) => Promise<void>
   ) {
     super(app);
@@ -376,15 +373,6 @@ export class NewRoomModal extends Modal {
       }
     }
 
-    new Setting(contentEl)
-      .setName(t("modal.autoRelay"))
-      .setDesc(t("modal.autoRelayDesc"))
-      .addToggle((toggle) =>
-        toggle.setValue(false).onChange((v) => {
-          this.autoBounded = v;
-        })
-      );
-
     new Setting(contentEl).addButton((b) =>
       b
         .setButtonText(t("modal.createRoomBtn"))
@@ -399,7 +387,6 @@ export class NewRoomModal extends Modal {
           await this.onSubmit({
             title,
             participants,
-            autoBounded: this.autoBounded,
           });
         })
     );
@@ -860,22 +847,16 @@ export class RenameAgentModal extends Modal {
 
 export class ManageRoomParticipantsModal extends Modal {
   private selected: Set<string>;
-  private autoBounded: boolean;
 
   constructor(
     app: App,
     private roomTitle: string,
     private currentParticipants: string[],
-    currentRelayMode: RelayMode,
     private contacts: AgentContact[],
-    private onSave: (opts: {
-      participants: string[];
-      relayMode: RelayMode;
-    }) => Promise<void>
+    private onSave: (opts: { participants: string[] }) => Promise<void>
   ) {
     super(app);
     this.selected = new Set(currentParticipants);
-    this.autoBounded = currentRelayMode === "auto-bounded";
   }
 
   onOpen(): void {
@@ -949,15 +930,6 @@ export class ManageRoomParticipantsModal extends Modal {
       }
     }
 
-    new Setting(contentEl)
-      .setName(t("modal.autoRelay"))
-      .setDesc(t("modal.autoRelayDesc"))
-      .addToggle((tToggle) =>
-        tToggle.setValue(this.autoBounded).onChange((v) => {
-          this.autoBounded = v;
-        })
-      );
-
     new Setting(contentEl).addButton((b) =>
       b
         .setButtonText(t("modal.saveMembersBtn"))
@@ -971,7 +943,6 @@ export class ManageRoomParticipantsModal extends Modal {
           this.close();
           await this.onSave({
             participants: list,
-            relayMode: this.autoBounded ? "auto-bounded" : "human-gated",
           });
         })
     );

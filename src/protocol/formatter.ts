@@ -3,7 +3,6 @@ import {
   AgyAppSource,
   ExternalTurn,
   ProviderId,
-  RelayMode,
   SteerRecord,
   SyncMode,
   ThreadStatus,
@@ -69,8 +68,6 @@ export interface NewThreadTemplateOptions {
   artifactsDir?: string;
   aliases?: string[];
   syncMode?: SyncMode;
-  relayMode?: RelayMode;
-  maxHops?: number;
   initialHistory?: ExternalTurn[];
   lastSyncedTurn?: string;
   timestamp?: string;
@@ -114,11 +111,6 @@ export function renderNewThreadDocument(opts: NewThreadTemplateOptions): string 
       opts.provider === "agy" && opts.appSource === "desktop-app"
         ? "desktop-app"
         : undefined,
-    relay_mode: opts.relayMode || undefined,
-    max_hops:
-      typeof opts.maxHops === "number" && opts.maxHops !== 4
-        ? opts.maxHops
-        : undefined,
     sync_mode:
       opts.syncMode && opts.syncMode !== "append_from_now"
         ? opts.syncMode
@@ -139,8 +131,6 @@ export function renderNewThreadDocument(opts: NewThreadTemplateOptions): string 
 export function renderNewRoomDocument(opts: {
   title: string;
   participants: string[];
-  relayMode?: RelayMode;
-  maxHops?: number;
   timestamp?: string;
 }): string {
   const ts = opts.timestamp ?? formatTimestamp();
@@ -148,11 +138,6 @@ export function renderNewRoomDocument(opts: {
     type: "agent-room",
     participants: opts.participants,
     status: "idle",
-    relay_mode: opts.relayMode || undefined,
-    max_hops:
-      typeof opts.maxHops === "number" && opts.maxHops !== 4
-        ? opts.maxHops
-        : undefined,
     next_turn_seq: 1,
     updated: ts,
   };
@@ -904,8 +889,8 @@ export function syncStaleDraftGateHandle(
 }
 
 /**
- * Replaces an Agent's renamed handle inside a Room document (`participants`,
- * `relay_allow`, and the unchecked bottom `- [ ] 发送给 @...` draft gate).
+ * Replaces an Agent's renamed handle inside a Room document (`participants`
+ * and the unchecked bottom `- [ ] 发送给 @...` draft gate).
  */
 export function syncRoomRenamedHandle(
   markdown: string,
@@ -943,12 +928,10 @@ export function syncRoomRenamedHandle(
   };
 
   const pRes = replaceList(data.participants);
-  const rRes = replaceList(data.relay_allow);
 
   let nextDoc = markdown;
   const fmPatch: Partial<AgentDocFrontmatter> = {};
   if (pRes.changed) fmPatch.participants = pRes.next;
-  if (rRes.changed) fmPatch.relay_allow = rRes.next;
 
   const draft = findDraftZone(nextDoc);
   let draftChanged = false;
@@ -983,13 +966,11 @@ export function syncRoomRenamedHandle(
 }
 
 /**
- * Updates a Room document's `participants`, `relay_allow`, optional `relay_mode`,
- * and syncs the bottom unchecked `- [ ] 发送给 @...` draft gate to match.
+ * Updates a Room document's `participants` and syncs the bottom unchecked `- [ ] 发送给 @...` draft gate.
  */
 export function updateRoomParticipants(
   markdown: string,
   participants: string[],
-  relayMode?: RelayMode,
   timestamp?: string
 ): string {
   const { data } = splitFrontmatter(markdown);
@@ -1010,12 +991,8 @@ export function updateRoomParticipants(
 
   const patch: Partial<AgentDocFrontmatter> = {
     participants: cleaned,
-    relay_allow: cleaned,
     updated: timestamp ?? formatTimestamp(),
   };
-  if (relayMode) {
-    patch.relay_mode = relayMode;
-  }
 
   let nextDoc = updateFrontmatter(markdown, patch);
   const draft = findDraftZone(nextDoc);
