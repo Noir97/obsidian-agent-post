@@ -13,7 +13,7 @@ Talk to agents — and let agents talk to each other — in plain Markdown, gate
 ## Screenshots (Real Obsidian Desktop & Mobile)
 
 ### Multi-Agent Shared Room (Desktop)
-Invite multiple named `@Agents` across different providers into a single Markdown Room, manage participants (`Members (+Invite)`), and collaborate with human-gated or bounded auto-relay:
+Invite multiple named `@Agents` across different providers into a single Markdown Room, manage participants (`Members (+Invite)`), and collaborate with checkbox-gated or globally enabled auto-relay:
 
 ![Agent Post Desktop Room](docs/screenshot-desktop-room.png)
 
@@ -30,13 +30,23 @@ Enable Agent Post directly in Obsidian Mobile (zero Node dependencies, synced au
 
 Most AI agent plugins trap conversations inside a closed chat sidebar or force a single-repo mental model. **Agent Post** turns Obsidian itself into your multi-agent, multi-device command center:
 
-1. **Append-Only Markdown = Thread (Clean Live Preview)**: Every conversation is a plain `.md` file in your Vault. Highlight replies, quote turns with `Txxx` citations, link `[[notes]]`, embed sections, and search globally — zero copy-paste. Machine-only `%% ap:... %%` turn metadata and receipt stamps are **automatically hidden in Live Preview** (and still visible whenever you toggle Source Mode).
+1. **Append-Only Markdown = Thread (Clean Reading & Live Preview)**: Every conversation is a plain `.md` file in your Vault. Highlight replies, quote turns with `Txxx` citations, link `[[notes]]`, embed sections, and search globally — zero copy-paste. Machine-only `%% ap:... %%` metadata is hidden in Live Preview, older turns auto-collapse to keep long threads snappy, and the Properties panel hides internal sync/cursor fields behind a one-click **`Internal`** toggle.
 2. **4-Platform Named `@Agent` Contacts**: Bind any live local **Codex**, **Antigravity (`agy`)**, **Claude Code (`claude`)**, or **WorkBuddy / CodeBuddy** thread to a memorable `@handle` (spaces supported, e.g. `@Architect`, `@PA Coder`). Mention `@name` anywhere in your Vault to route directly to that stateful thread.
-3. **Checkbox Gate (`- [ ]` → `- [x]`)**: Draft freely without accidental sends. Press **`⌘+Enter` / `Ctrl+Enter`** on Desktop — or tap **Send** on iPhone/iPad/Android — to dispatch.
-4. **Native Markdown Mid-Turn Steering (Desktop + Mobile)**: Sending immediately commits your turn and opens a fresh `---` + `## @me` draft underneath. While the agent is still running, keep typing, paste screenshots (`![[...png]]`), or link `[[notes]]` and press `⌘+Enter` (or tap **`⚡ Steer <Host>`** on Mobile) to redirect mid-flight (`turn/steer` on Codex; same-session cancel-and-redirect on Antigravity / Claude Code / WorkBuddy).
-5. **Isomorphic Cross-Agent Collaboration & Rooms**: Agents delegate to peers using the exact same Markdown checkbox (`- [ ] @Reviewer ...`), human-gated by default or opt-in `relay_mode: auto-bounded` with `max_hops` + `relay_allow`. Manage members (`+Invite` / remove) on existing multi-agent Rooms with automatic rename cascading.
-6. **Zero Custom List UI + Native File Explorer Badges**: Powered by Obsidian **Bases** (`Agent Hub.base`), a plain-text **`Agent Inbox.md`**, virtualizer-safe native `Agent Post` top pinning, batch thread import (filtering out sub-agents), and live File Explorer badges (`Running` / `Unread` / `Waiting` / `Error` / `CODEX` / `AGY` / `CLAUDE` / `WB`).
-7. **Desktop Runner + Native Mobile Client (`isDesktopOnly: false`)**: Per-machine CLI paths & receipts stay isolated in `localStorage` (never clobbered by iCloud/Git). Each thread records `host` / `host_id` ownership so multiple PCs never double-run. On iOS/Android, Agent Post runs with **zero Node dependencies** as a lightweight remote controller — keeping scroll pinned through iCloud syncs, showing live badges, and dispatching messages straight to your Desktop host.
+3. **Zero-Boilerplate Continuation & Custom Output Folders**: A compact 1-line Vault instruction is injected once per thread (automatically re-injected only if `artifacts_dir` changes); every follow-up turn sends **only your raw message** — zero wasted tokens. Override `artifacts_dir` in any thread's frontmatter to route deliverables straight into your own project folder.
+4. **Checkbox Gate (`- [ ]` → `- [x]`) + Mid-Turn Steering (Desktop + Mobile)**: Draft freely without accidental sends. Press **`⌘+Enter` / `Ctrl+Enter`** on Desktop — or tap **Send** on iPhone/iPad/Android — to dispatch. Sending immediately opens a fresh `---` + `## @me` draft underneath so you can keep typing, paste screenshots (`![[...png]]`), or link `[[notes]]` and press `⌘+Enter` (or tap **`⚡ Steer <Host>`** on Mobile) to redirect mid-flight.
+5. **Isomorphic Cross-Agent Collaboration & Rooms**: Agents delegate to peers using the exact same Markdown checkbox (`- [ ] @Reviewer ...`), controlled by a single global **Auto-Relay** setting (default on, with built-in loop protection). Manage members (`+Invite` / remove) on existing multi-agent Rooms with automatic rename cascading.
+6. **Zero Custom List UI + Native File Explorer Badges**: Powered by Obsidian **Bases** (`Agent Hub.base`), a plain-text **`Agent Inbox.md`**, virtualizer-safe native `Agent Post` top pinning, batch thread import (automatically filtering out sub-agents), 4 MB bounded O(1) tail sync for 1 GB+ rollout logs, and live File Explorer badges (`Running` / `Unread` / `Waiting` / `Error` / `CODEX` / `AGY` / `CLAUDE` / `WB`).
+7. **Desktop Runner + Native Mobile Client (`isDesktopOnly: false`)**: Per-machine CLI paths & receipts stay isolated in `localStorage` (never clobbered by iCloud/Git). Each thread records `host` / `host_id` ownership so multiple PCs never double-run. On iOS/Android, Agent Post runs with **zero Node dependencies** as a lightweight remote controller.
+
+---
+
+## Platform Support & Maturity Disclaimer
+
+> **Built in the open — contributions very welcome!**
+>
+> The author's daily setup is **macOS + Antigravity (`agy`) + Codex + iCloud + iPhone (Obsidian iOS)**. That path is heavily battle-tested every day.
+>
+> Support for **Claude Code (`claude`)**, **WorkBuddy / CodeBuddy**, **Windows**, **Linux**, **Android**, and other sync backends (**Obsidian Sync**, **Git**, **Syncthing**) is implemented and covered by automated tests, but has less daily production mileage. If you hit any OS/CLI/sync edge cases on those platforms, please open an issue or PR — let's polish them together!
 
 ---
 
@@ -52,9 +62,9 @@ Most AI agent plugins trap conversations inside a closed chat sidebar or force a
 
 ### Install
 
-- **Option A — BRAT (Recommended for auto-updates)**:
-  1. Install [BRAT](https://github.com/TfTHacker/obsidian42-brat) in Obsidian.
-  2. Add beta plugin repository: `Noir97/obsidian-agent-post`.
+- **Option A — BRAT (Recommended for early adopters & auto-updates)**:
+  1. Install [BRAT](https://github.com/TfTHacker/obsidian42-brat) from Obsidian Community Plugins.
+  2. In BRAT settings, click **Add Beta plugin** and enter `Noir97/obsidian-agent-post`.
   3. Enable **Agent Post** in Settings → Community Plugins.
 - **Option B — Manual from GitHub Releases**:
   1. Download `main.js`, `manifest.json`, and `styles.css` from the latest [GitHub Release](https://github.com/Noir97/obsidian-agent-post/releases/latest).
@@ -110,24 +120,27 @@ Most AI agent plugins trap conversations inside a closed chat sidebar or force a
   ```
   - Case-insensitive English (`Send to`, `Ask`, `To`) and Chinese (`发送给`, `发给`, `转给`) verbs supported.
   - Hydrates `[[wikilinks]]`, `[[Note#Heading]]`, and embedded `![[images.png]]` automatically.
-  - Agents are guided to save user-facing deliverables (reports, charts, PDFs, HTML) under `Agent Post/Artifacts/<Handle>/` and link them with `[[...]]` / `![[...]]`.
+  - Deliverables default to `Agent Post/Artifacts/<Handle>/` and can be routed to any Vault folder via frontmatter `artifacts_dir: Projects/MyTopic`.
 - **Inline Mention / Cross-Agent Delegation** (anywhere in the Vault):
   ```markdown
   - [ ] @Reviewer Check concurrency edge cases in T014
   ```
   - Hidden comments also supported: `%% @Reviewer Give me a counterexample %%`
-- **Bounded Auto-Relay** (opt-in in frontmatter or via Room **Members (+Invite)** modal):
-  ```yaml
-  relay_mode: auto-bounded
-  max_hops: 4
-  relay_allow: [Architect, Reviewer]
-  ```
+  - Cross-agent auto-relay is controlled globally in **Settings → Auto-Relay** (default on, with built-in hop limit & cycle guard).
+
+---
+
+## Privacy, Local-First & Network Disclosure
+
+- **Zero Telemetry & No Hosted Backend**: Agent Post collects no analytics, sends no telemetry, and operates with no cloud server of its own.
+- **Local CLI Execution (Desktop Only)**: On Desktop, the plugin spawns only the local CLI binaries installed and authenticated by you (`codex`, `agy`, `claude`, `codebuddy`) and performs read-only scans of their local session directories to import/sync threads. Any model API requests are made solely by those local CLIs under your own accounts/credentials.
+- **Zero-Node Mobile Client**: On Mobile (`isDesktopOnly: false`), all Desktop Node adapters are strictly gated behind `Platform.isMobile` and never loaded; the plugin only reads/writes Markdown files inside your Vault.
 
 ---
 
 ## Troubleshooting
 
-- **Codex thread open in Codex Desktop App (`already has an active writer`)**: Handled automatically — Agent Post routes via official `codex queue --thread <id>` and tails `rollout.jsonl` so both apps stay unified on the exact same thread without forking.
+- **Codex thread open in Codex Desktop App (`already has an active writer`)**: Handled automatically — Agent Post routes via official `codex queue --thread <id>` and tails `rollout.jsonl` using a 4 MB bounded byte-offset reader so both apps stay unified on the exact same thread without forking.
 - **Antigravity cold-start latency / `unknown model key`**: Agent Post keeps a warm idle `agy acp --stdio` worker pool (5-minute TTL, auto-disposed on unload) and automatically discards & retries on a fresh ACP worker if a transient cold-start executor error occurs.
 - **WorkBuddy standalone auth (`Authentication required`)**: WorkBuddy's desktop OAuth token is managed by the Electron app. When invoking WorkBuddy CLI from Obsidian, either set `CODEBUDDY_API_KEY`, run `codebuddy` login once in terminal, or configure a custom OpenAI-compatible model in `~/.workbuddy/models.json` and enter its ID in **WorkBuddy Default Model**.
 - **Windows without `sqlite3` CLI**: Agent Post automatically falls back to Python's built-in `sqlite3` module (`python3` / `python` / `py -3`) for read-only session discovery.

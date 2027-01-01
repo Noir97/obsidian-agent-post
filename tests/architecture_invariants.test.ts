@@ -602,7 +602,7 @@ describe("Architecture Invariants (P0 & P1 Astra Audit)", () => {
       handle: "ProdWatch",
       provider: "codex",
       threadId: "thr_pw",
-      artifactsDir: "PaiWork/生产巡检与排障",
+      artifactsDir: "Projects/OpsReports",
     });
 
     // Slim frontmatter omits noisy defaults (origin, relay_mode, max_hops, relay_allow, sync_mode, tags)
@@ -611,7 +611,7 @@ describe("Architecture Invariants (P0 & P1 Astra Audit)", () => {
     expect(initialDoc).not.toContain("max_hops:");
     expect(initialDoc).not.toContain("relay_allow:");
     expect(initialDoc).not.toContain("tags:");
-    expect(initialDoc).toContain("artifacts_dir: PaiWork/生产巡检与排障");
+    expect(initialDoc).toContain("artifacts_dir: Projects/OpsReports");
 
     await vault.create(
       fp,
@@ -658,12 +658,12 @@ describe("Architecture Invariants (P0 & P1 Astra Audit)", () => {
 
     // Turn 1: compact bootstrap with custom artifacts_dir, ZERO unrelated peer roster!
     expect(await relay.processFile(fp)).toBe(1);
-    expect(prompts[0]).toContain("PaiWork/生产巡检与排障/");
+    expect(prompts[0]).toContain("Projects/OpsReports/");
     expect(prompts[0]).not.toContain("UnrelatedAgent");
 
     const afterTurn1 = await vault.read(fp);
     expect(splitFrontmatter(afterTurn1).data.envelope_hash).toBe(
-      computeEnvelopeBootstrapHash("PaiWork/生产巡检与排障")
+      computeEnvelopeBootstrapHash("Projects/OpsReports")
     );
 
     // Turn 2: regular follow-up sends ONLY bare user text ("解释下") — zero boilerplate!
