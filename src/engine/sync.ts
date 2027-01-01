@@ -10,7 +10,7 @@ import {
 import { splitFrontmatter, updateFrontmatter } from "../protocol/frontmatter";
 import {
   appendExternalTurns,
-  extractCheckedInboxTargets,
+  extractInboxEntries,
   formatTimestamp,
 } from "../protocol/formatter";
 import { hashReceipt } from "../protocol/markdown";
@@ -256,22 +256,33 @@ export class ExternalSyncEngine {
   }
 
   /**
-   * When the user checks `- [x]` on an item inside `Agent Inbox.md` (desktop or mobile),
-   * clear `status: unread` back to `idle` on the linked Thread note.
+   * When the user checks `- [x]` on the latest item for a Thread inside `Agent Inbox.md`
+   * (desktop or mobile), clear `status: unread` back to `idle` on that Thread note.
+   * Crucially, resolves wikilinks FIRST and checks the newest (top-most) Inbox entry per
+   * canonical Thread path so historical `- [x]` items never overwrite brand-new unread replies!
    */
   async syncReadReceiptsFromInbox(): Promise<number> {
     const settings = this.getSettings();
     if (!(await this.vault.exists(settings.inboxPath))) return 0;
     const inboxContent = await this.vault.read(settings.inboxPath);
-    const checkedTargets = extractCheckedInboxTargets(inboxContent);
-    let cleared = 0;
+    const entries = extractInboxEntries(inboxContent);
 
-    for (const targetPath of checkedTargets) {
-      const resolved =
-        (await this.vault.exists(targetPath))
-          ? targetPath
-          : await this.vault.resolveLinkPath(targetPath, settings.inboxPath);
-      if (!resolved || !(await this.vault.exists(resolved))) continue;
+    const latestCheckedByPath = new Map<string, boolean>();
+    for (const entry of entries) {
+      const resolved = (await this.vault.exists(entry.rawTarget))
+        ? entry.rawTarget
+        : await this.vault.resolveLinkPath(entry.rawTarget, settings.inboxPath);
+      if (!resolved) continue;
+      // Entries are newest-first; the first occurrence decides whether this Thread's latest notice is read.
+      if (!latestCheckedByPath.has(resolved)) {
+        latestCheckedByPath.set(resolved, entry.checked);
+      }
+    }
+
+    let cleared = 0;
+    for (const [resolved, isLatestChecked] of latestCheckedByPath.entries()) {
+      if (!isLatestChecked) continue;
+      if (!(await this.vault.exists(resolved))) continue;
 
       const doc = await this.vault.read(resolved);
       const { data } = splitFrontmatter(doc);

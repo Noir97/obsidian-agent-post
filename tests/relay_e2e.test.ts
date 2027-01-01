@@ -386,6 +386,23 @@ describe("End-to-End Relay & Cross-Agent Workflows", () => {
     const cleared = await sync.syncReadReceiptsFromInbox();
     expect(cleared).toBe(1);
     expect(splitFrontmatter(await vault.read(threadPath)).data.status).toBe("idle");
+
+    // Regression: when a NEW unread reply arrives above an older checked `- [x]` line
+    // syncReadReceiptsFromInbox() MUST NOT clear the new `unread` status back to `idle`!
+    await vault.process(threadPath, (doc) =>
+      doc.replace("status: idle", "status: unread")
+    );
+    const oldInbox = await vault.read(DEFAULT_SETTINGS.inboxPath);
+    await vault.modify(
+      DEFAULT_SETTINGS.inboxPath,
+      oldInbox.replace(
+        "## 通知\n",
+        "## 通知\n- [ ] 2027-01-01 16:27 · [[Agent Post/Threads/认知导师#T005|@认知导师 已回复]] ^msg-new1\n"
+      )
+    );
+    const clearedAgain = await sync.syncReadReceiptsFromInbox();
+    expect(clearedAgain).toBe(0);
+    expect(splitFrontmatter(await vault.read(threadPath)).data.status).toBe("unread");
   });
 
   it("handles relay-back checkbox by hydrating the embedded peer reply back to the original agent", async () => {

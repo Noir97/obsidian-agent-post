@@ -1046,17 +1046,51 @@ export function prependInboxNotice(
   );
 }
 
+export interface ParsedInboxEntry {
+  checked: boolean;
+  rawTarget: string;
+}
+
 /**
- * Extracts target note paths of inbox items that the user has checked off (`- [x]`).
+ * Extracts all inbox notification entries in top-to-bottom (newest-first) order.
+ */
+export function extractInboxEntries(inboxMarkdown: string): ParsedInboxEntry[] {
+  const entries: ParsedInboxEntry[] = [];
+  for (const line of inboxMarkdown.split(/\r?\n/)) {
+    const box = /^\s*[-*]\s+\[([ xX])\]\s+/.exec(line);
+    if (!box) continue;
+    const m = /\[\[([^\]|#]+)(?:#[^\]|]+)?(?:\|[^\]]+)?\]\]/.exec(line);
+    if (!m) continue;
+    const p = m[1].trim();
+    entries.push({
+      checked: box[1].toLowerCase() === "x",
+      rawTarget: p.endsWith(".md") ? p : `${p}.md`,
+    });
+  }
+  return entries;
+}
+
+/**
+ * Extracts target note paths whose MOST RECENT inbox item is checked off (`- [x]`).
+ * Older historical `- [x]` lines below a newer unchecked `- [ ]` for the same note
+ * are ignored so new replies never get auto-cleared to read.
  */
 export function extractCheckedInboxTargets(inboxMarkdown: string): string[] {
+  const latestByTarget = new Map<string, boolean>();
+  for (const entry of extractInboxEntries(inboxMarkdown)) {
+    const key = entry.rawTarget.toLowerCase();
+    if (!latestByTarget.has(key)) {
+      latestByTarget.set(key, entry.checked);
+    }
+  }
   const targets: string[] = [];
-  for (const line of inboxMarkdown.split(/\r?\n/)) {
-    if (!/^\s*[-*]\s+\[[xX]\]\s+/.test(line)) continue;
-    const m = /\[\[([^\]|#]+)(?:#[^\]|]+)?(?:\|[^\]]+)?\]\]/.exec(line);
-    if (m) {
-      const p = m[1].trim();
-      targets.push(p.endsWith(".md") ? p : `${p}.md`);
+  const seen = new Set<string>();
+  for (const entry of extractInboxEntries(inboxMarkdown)) {
+    const key = entry.rawTarget.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (latestByTarget.get(key) === true) {
+      targets.push(entry.rawTarget);
     }
   }
   return targets;

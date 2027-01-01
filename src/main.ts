@@ -168,6 +168,15 @@ class ObsidianVaultBridge implements VaultBridge {
   }
 
   getActiveFilePath(): string | null {
+    // Only consider a file actively read when this Obsidian window actually has focus;
+    // leaving a Thread open on an unfocused Mac must not swallow `unread` badges on Mobile.
+    if (
+      typeof document !== "undefined" &&
+      typeof document.hasFocus === "function" &&
+      !document.hasFocus()
+    ) {
+      return null;
+    }
     return this.app.workspace.getActiveFile()?.path ?? null;
   }
 }
