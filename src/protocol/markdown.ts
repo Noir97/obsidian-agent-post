@@ -1,6 +1,6 @@
-import { createHash } from "crypto";
 import { ParsedTrigger, WikilinkRef } from "../types";
 import { splitFrontmatter } from "./frontmatter";
+import { sha256Hex } from "./sha256";
 
 // Unicode-friendly @handle token: Chinese/CJK, letters, digits, underscore, hyphen
 export const HANDLE_TOKEN = "[\\p{L}\\p{N}_-]+";
@@ -174,10 +174,7 @@ function parseMentionAndPrompt(
 }
 
 export function hashReceipt(...parts: unknown[]): string {
-  return createHash("sha256")
-    .update(JSON.stringify(parts))
-    .digest("hex")
-    .slice(0, 20);
+  return sha256Hex(JSON.stringify(parts)).slice(0, 20);
 }
 
 export function splitDestination(text: string): {

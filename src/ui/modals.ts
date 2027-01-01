@@ -436,7 +436,8 @@ export class QuickCreateOrBindModal extends Modal {
   constructor(
     app: App,
     private onChoose: (choice: QuickActionChoice) => void,
-    private onCancel?: () => void
+    private onCancel?: () => void,
+    private isMobile = false
   ) {
     super(app);
   }
@@ -446,45 +447,49 @@ export class QuickCreateOrBindModal extends Modal {
     contentEl.empty();
     contentEl.createEl("h2", { text: t("modal.quickTitle") });
     contentEl.createEl("p", {
-      text: t("modal.quickDesc"),
+      text: this.isMobile ? t("modal.quickDescMobile") : t("modal.quickDesc"),
       cls: "setting-item-description",
     });
 
-    new Setting(contentEl)
-      .setName(t("modal.bindOneTitle"))
-      .setDesc(t("modal.bindOneDesc"))
-      .addButton((b) =>
-        b
-          .setButtonText(t("modal.bindOneBtn"))
-          .setCta()
-          .onClick(() => {
+    if (!this.isMobile) {
+      new Setting(contentEl)
+        .setName(t("modal.bindOneTitle"))
+        .setDesc(t("modal.bindOneDesc"))
+        .addButton((b) =>
+          b
+            .setButtonText(t("modal.bindOneBtn"))
+            .setCta()
+            .onClick(() => {
+              this.decided = true;
+              this.close();
+              this.onChoose("bind-external");
+            })
+        );
+
+      new Setting(contentEl)
+        .setName(t("modal.batchTitle"))
+        .setDesc(t("modal.batchDesc"))
+        .addButton((b) =>
+          b.setButtonText(t("modal.batchBtn")).onClick(() => {
             this.decided = true;
             this.close();
-            this.onChoose("bind-external");
+            this.onChoose("batch-import");
           })
-      );
-
-    new Setting(contentEl)
-      .setName(t("modal.batchTitle"))
-      .setDesc(t("modal.batchDesc"))
-      .addButton((b) =>
-        b.setButtonText(t("modal.batchBtn")).onClick(() => {
-          this.decided = true;
-          this.close();
-          this.onChoose("batch-import");
-        })
-      );
+        );
+    }
 
     new Setting(contentEl)
       .setName(t("modal.newThreadTitle"))
       .setDesc(t("modal.newThreadDesc"))
-      .addButton((b) =>
-        b.setButtonText(t("modal.newThreadBtn")).onClick(() => {
+      .addButton((b) => {
+        b.setButtonText(t("modal.newThreadBtn"));
+        if (this.isMobile) b.setCta();
+        b.onClick(() => {
           this.decided = true;
           this.close();
           this.onChoose("new-thread");
-        })
-      );
+        });
+      });
 
     new Setting(contentEl)
       .setName(t("modal.newRoomTitle"))

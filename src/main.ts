@@ -4,12 +4,14 @@ import {
   FileSystemAdapter,
   MarkdownView,
   Notice,
+  Platform,
   Plugin,
   TAbstractFile,
   TFile,
 } from "obsidian";
 import { EditorView } from "@codemirror/view";
 import {
+  AgentAdapter,
   AgentPostSettings,
   DEFAULT_SETTINGS,
   KnownHostRecord,
@@ -25,6 +27,7 @@ import { setUiLocalePreference, t } from "./i18n";
 import { ContactsRegistry } from "./registry/contacts";
 import { ReceiptStore } from "./registry/receipts";
 import {
+  DeviceRuntimeHints,
   evaluateHostOwnership,
   loadLocalDeviceConfig,
   loadLocalReceipts,
@@ -32,10 +35,7 @@ import {
   saveLocalReceipts,
   toKnownHostRecord,
 } from "./registry/device";
-import { CodexAdapter } from "./adapters/codex";
-import { AgyAdapter } from "./adapters/agy";
-import { ClaudeAdapter } from "./adapters/claude";
-import { WorkBuddyAdapter } from "./adapters/workbuddy";
+import { createMobileNoopAdapters } from "./adapters/noop";
 import { RelayEngine } from "./engine/relay";
 import { ExternalSyncEngine } from "./engine/sync";
 import { renderAgentHubBase } from "./protocol/bases";
@@ -90,7 +90,9 @@ class ObsidianVaultBridge implements VaultBridge {
     if (adapter instanceof FileSystemAdapter) {
       return adapter.getBasePath();
     }
-    return process.cwd();
+    return typeof process !== "undefined" && typeof process.cwd === "function"
+      ? process.cwd()
+      : "";
   }
 
   async exists(filePath: string): Promise<boolean> {
@@ -171,19 +173,22 @@ class ObsidianVaultBridge implements VaultBridge {
 }
 
 export default class AgentPostPlugin extends Plugin {
+  readonly isMobileClient = Boolean(Platform?.isMobile);
   settings: AgentPostSettings = { ...DEFAULT_SETTINGS };
   deviceConfig!: LocalDeviceConfig;
+  private deviceHints: DeviceRuntimeHints = {};
   private vaultBridge!: ObsidianVaultBridge;
   private contacts!: ContactsRegistry;
   private receipts!: ReceiptStore;
-  private codexAdapter!: CodexAdapter;
-  private agyAdapter!: AgyAdapter;
-  private claudeAdapter!: ClaudeAdapter;
-  private workbuddyAdapter!: WorkBuddyAdapter;
+  private codexAdapter!: AgentAdapter;
+  private agyAdapter!: AgentAdapter;
+  private claudeAdapter!: AgentAdapter;
+  private workbuddyAdapter!: AgentAdapter;
+  private disposeDesktopAdapters?: () => void;
   private relay!: RelayEngine;
   private syncEngine!: ExternalSyncEngine;
   private fileExplorerBadges!: FileExplorerStatusDecorator;
-  private statusBarEl!: HTMLElement;
+  private statusBarEl: HTMLElement | null = null;
   private debounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private syncTimerId: number | null = null;
   private externalRunPollTimerId: number | null = null;
@@ -197,12 +202,41 @@ export default class AgentPostPlugin extends Plugin {
   async onload(): Promise<void> {
     await this.loadPluginData();
     setUiLocalePreference(this.settings.uiLanguage || "auto");
-    this.deviceConfig = loadLocalDeviceConfig({
-      codexPath: this.settings.codexPath,
-      agyPath: this.settings.agyPath,
-      claudePath: this.settings.claudePath,
-      workbuddyPath: this.settings.workbuddyPath,
-    });
+
+    let adapters: Record<ProviderId, AgentAdapter>;
+    if (this.isMobileClient) {
+      this.deviceHints = {
+        isMobile: true,
+        isIos: Boolean(Platform?.isIosApp),
+        isAndroid: Boolean(Platform?.isAndroidApp),
+      };
+      adapters = createMobileNoopAdapters();
+    } else {
+      // Lazily load Node/CLI adapters ONLY on Desktop so Obsidian Mobile (iOS/Android WebView)
+      // never evaluates `require("child_process" | "fs" | "os")`.
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const desktopMod = require("./adapters/desktopAdapters") as typeof import("./adapters/desktopAdapters");
+      const hostInfo = desktopMod.getDesktopHostInfo();
+      this.deviceHints = {
+        isMobile: false,
+        hostName: hostInfo.hostName,
+        platform: hostInfo.platform,
+        hostPrefix: hostInfo.hostPrefix,
+      };
+      const bundle = desktopMod.createDesktopAdapters(() => this.deviceConfig);
+      adapters = bundle.adapters;
+      this.disposeDesktopAdapters = bundle.dispose;
+    }
+
+    this.deviceConfig = loadLocalDeviceConfig(
+      {
+        codexPath: this.settings.codexPath,
+        agyPath: this.settings.agyPath,
+        claudePath: this.settings.claudePath,
+        workbuddyPath: this.settings.workbuddyPath,
+      },
+      this.deviceHints
+    );
     const vaultKey = this.app.vault.getName() || "default";
     this.savedReceiptsCache = loadLocalReceipts(
       vaultKey,
@@ -221,19 +255,10 @@ export default class AgentPostPlugin extends Plugin {
     });
     await this.receipts.init();
 
-    this.codexAdapter = new CodexAdapter(() => this.deviceConfig.codexPath);
-    this.agyAdapter = new AgyAdapter(() => this.deviceConfig.agyPath);
-    this.claudeAdapter = new ClaudeAdapter(() => this.deviceConfig.claudePath);
-    this.workbuddyAdapter = new WorkBuddyAdapter(
-      () => this.deviceConfig.workbuddyPath
-    );
-
-    const adapters = {
-      codex: this.codexAdapter,
-      agy: this.agyAdapter,
-      claude: this.claudeAdapter,
-      workbuddy: this.workbuddyAdapter,
-    };
+    this.codexAdapter = adapters.codex;
+    this.agyAdapter = adapters.agy;
+    this.claudeAdapter = adapters.claude;
+    this.workbuddyAdapter = adapters.workbuddy;
 
     this.relay = new RelayEngine(
       this.vaultBridge,
@@ -302,6 +327,8 @@ export default class AgentPostPlugin extends Plugin {
         getActiveRun: (fp) => this.relay.getActiveRunForFile(fp),
         getExternalRun: (fp) => this.syncEngine.getExternalRunForFile(fp),
         getRemoteOwnerLabel: (fp) => this.getRemoteOwnerLabelForFile(fp),
+        getRemoteRunningOwner: (fp) => this.getRemoteRunningOwnerForFile(fp),
+        isMobile: () => this.isMobileClient,
         subscribeActiveRuns: (listener) => {
           this.activeRunListeners.add(listener);
           return () => this.activeRunListeners.delete(listener);
@@ -318,9 +345,11 @@ export default class AgentPostPlugin extends Plugin {
     );
 
     // 4. Minimal status bar indicator (click opens Agent Inbox) + left ribbon launcher
-    this.statusBarEl = this.addStatusBarItem();
-    this.statusBarEl.addClass("ap-status-bar");
-    this.statusBarEl.onClickEvent(() => void this.openInbox());
+    this.statusBarEl = this.addStatusBarItem?.() ?? null;
+    if (this.statusBarEl) {
+      this.statusBarEl.addClass("ap-status-bar");
+      this.statusBarEl.onClickEvent(() => void this.openInbox());
+    }
     this.refreshStatusBar();
 
     this.addRibbonIcon("mail", t("ribbon.launcher"), () => {
@@ -490,6 +519,9 @@ export default class AgentPostPlugin extends Plugin {
             const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
             if (fm?.type === "agent-thread" || fm?.type === "agent-room") {
               this.fileExplorerBadges.scheduleRefresh();
+              if (this.app.workspace.getActiveFile()?.path === file.path) {
+                this.refreshActiveEditorWidgets();
+              }
             }
           }
         })
@@ -510,13 +542,15 @@ export default class AgentPostPlugin extends Plugin {
 
       this.fileExplorerBadges.refresh();
 
-      // Sync any stale bottom checkbox handles after renames, backfill local host metadata,
-      // then process pending triggers
+      // Sync any stale bottom checkbox handles after renames; only Desktop runners
+      // backfill local thread ownership, scan pending triggers, or poll local CLI sessions.
       await this.syncAllStaleDraftGateHandles();
-      void this.backfillLocalLegacyThreadHosts();
-      void this.relay.processAllPendingFiles();
-      this.restartSyncTimer();
-      this.startExternalRunPollTimer();
+      if (!this.isMobileClient) {
+        void this.backfillLocalLegacyThreadHosts();
+        void this.relay.processAllPendingFiles();
+        this.restartSyncTimer();
+        this.startExternalRunPollTimer();
+      }
     });
   }
 
@@ -534,10 +568,10 @@ export default class AgentPostPlugin extends Plugin {
       window.clearInterval(this.externalRunPollTimerId);
       this.externalRunPollTimerId = null;
     }
-    for (const run of this.relay.getActiveRuns()) {
+    for (const run of this.relay?.getActiveRuns() ?? []) {
       run.abortController.abort();
     }
-    this.agyAdapter?.dispose();
+    this.disposeDesktopAdapters?.();
   }
 
   private getAdapter(provider: ProviderId) {
@@ -583,6 +617,7 @@ export default class AgentPostPlugin extends Plugin {
       window.clearInterval(this.syncTimerId);
       this.syncTimerId = null;
     }
+    if (this.isMobileClient) return;
     const sec = this.settings.externalSyncIntervalSec;
     if (sec > 0) {
       this.syncTimerId = window.setInterval(() => {
@@ -638,7 +673,8 @@ export default class AgentPostPlugin extends Plugin {
     for (const r of this.syncEngine.getAllExternalRuns()) runningFiles.add(r.filePath);
     const activeRuns = runningFiles.size;
     const parts: string[] = [];
-    if (this.deviceConfig?.role === "client") parts.push(t("status.clientOnly"));
+    if (this.isMobileClient) parts.push(t("status.mobileClient"));
+    else if (this.deviceConfig?.role === "client") parts.push(t("status.clientOnly"));
     if (counts.unread > 0) parts.push(t("status.unread", { n: counts.unread }));
     if (counts.waiting > 0) parts.push(t("status.waiting", { n: counts.waiting }));
     if (activeRuns > 0) parts.push(t("status.running", { n: activeRuns }));
@@ -698,7 +734,8 @@ export default class AgentPostPlugin extends Plugin {
       },
       () => {
         void cleanupStub();
-      }
+      },
+      this.isMobileClient
     ).open();
   }
 
@@ -748,6 +785,10 @@ export default class AgentPostPlugin extends Plugin {
   }
 
   private async openBindExternalFlow(): Promise<void> {
+    if (this.isMobileClient) {
+      new Notice("绑定本机外部会话仅在桌面端可用；移动端可直接新建会话交由桌面主机运行");
+      return;
+    }
     const merged = await this.fetchMergedExternalThreads();
     if (merged.length === 0) return;
     new ExternalThreadPickerModal(this.app, merged, (chosen) => {
@@ -758,6 +799,10 @@ export default class AgentPostPlugin extends Plugin {
   }
 
   private async openBatchImportFlow(): Promise<void> {
+    if (this.isMobileClient) {
+      new Notice("批量导入本机外部会话仅在桌面端可用");
+      return;
+    }
     const merged = await this.fetchMergedExternalThreads();
     if (merged.length === 0) return;
 
@@ -884,6 +929,7 @@ export default class AgentPostPlugin extends Plugin {
       id: "rename-current-agent",
       name: "重命名当前 Agent (@handle 与文件名联动) (Rename Agent)",
       checkCallback: (checking) => {
+        if (this.isMobileClient) return false;
         const file = this.app.workspace.getActiveFile();
         if (!file) return false;
         const contact = this.contacts.getByFilePath(file.path);
@@ -914,6 +960,7 @@ export default class AgentPostPlugin extends Plugin {
       id: "rebind-current-thread",
       name: "换绑当前 Agent 的底层外部会话 (Rebind Thread)",
       checkCallback: (checking) => {
+        if (this.isMobileClient) return false;
         const file = this.app.workspace.getActiveFile();
         if (!file) return false;
         const contact = this.contacts.getByFilePath(file.path);
@@ -1019,6 +1066,10 @@ export default class AgentPostPlugin extends Plugin {
       id: "sync-external-threads",
       name: "立即同步已绑定的外部会话 (Sync Bound External Threads)",
       callback: async () => {
+        if (this.isMobileClient) {
+          new Notice("外部 CLI 会话同步仅在桌面端执行机运行");
+          return;
+        }
         const n = await this.syncEngine.syncBoundThreads();
         this.refreshStatusBar();
         new Notice(n > 0 ? `已从外部会话同步追加 ${n} 条新消息` : "所有已绑定会话均为最新");
@@ -1029,6 +1080,10 @@ export default class AgentPostPlugin extends Plugin {
       id: "scan-pending-triggers",
       name: "立即扫描全库待处理复选框 (Scan Vault for Pending Triggers)",
       callback: async () => {
+        if (this.isMobileClient) {
+          new Notice("移动端为轻客户端模式，勾选复选框后将由桌面主执行机通过同步自动处理");
+          return;
+        }
         const n = await this.relay.processAllPendingFiles();
         this.refreshStatusBar();
         new Notice(n > 0 ? `已触发处理 ${n} 条待执行请求` : "未发现新的待处理复选框");
@@ -1298,12 +1353,15 @@ export default class AgentPostPlugin extends Plugin {
       });
     }
 
-    // If this machine is client-only or the thread belongs to another host, leave `- [x]`
-    // in place so the owning runner machine picks it up cleanly via sync.
+    // If this machine is client-only (including Mobile) or the thread belongs to another host,
+    // leave `- [x]` in place so the owning desktop runner machine picks it up cleanly via sync.
     const remoteOwner = this.getRemoteOwnerLabelForFile(filePath);
     if (remoteOwner) {
+      const isRemoteRunning = Boolean(this.getRemoteRunningOwnerForFile(filePath));
       new Notice(
-        `已写入发送标记，等待归属主机 [${remoteOwner}] 通过同步执行`,
+        isRemoteRunning
+          ? `已写入中途纠偏，等待归属主机 [${remoteOwner}] 通过同步接管`
+          : `已写入发送标记，等待归属主机 [${remoteOwner}] 通过同步执行`,
         5000
       );
       return;
@@ -1583,6 +1641,19 @@ export default class AgentPostPlugin extends Plugin {
         return;
       }
       void (async () => {
+        if (this.isMobileClient) {
+          try {
+            const doc = await this.vaultBridge.read(fp);
+            this.contacts.upsertFromDocument(fp, doc);
+          } catch {
+            // ignore transient sync read error
+          }
+          this.refreshStatusBar();
+          if (this.app.workspace.getActiveFile()?.path === fp) {
+            this.refreshActiveEditorWidgets();
+          }
+          return;
+        }
         const activePath = await this.syncSingleStaleDraftGate(fp);
         await this.relay.processFile(activePath);
         this.refreshStatusBar();
@@ -2038,6 +2109,21 @@ export default class AgentPostPlugin extends Plugin {
     return decision.ownerLabel || "主执行机";
   }
 
+  private getRemoteRunningOwnerForFile(filePath: string): string | null {
+    const remoteOwner = this.getRemoteOwnerLabelForFile(filePath);
+    if (!remoteOwner) return null;
+    const file = this.app.vault.getAbstractFileByPath(filePath);
+    const fmStatus =
+      file instanceof TFile
+        ? this.app.metadataCache.getFileCache(file)?.frontmatter?.status
+        : undefined;
+    const contactStatus = this.contacts.getByFilePath(filePath)?.status;
+    if (fmStatus === "running" || contactStatus === "running") {
+      return remoteOwner;
+    }
+    return null;
+  }
+
   private async registerLocalHostInVault(): Promise<void> {
     if (this.deviceConfig.role !== "runner") return;
     let dirty = false;
@@ -2048,7 +2134,10 @@ export default class AgentPostPlugin extends Plugin {
       existing.hostName !== this.deviceConfig.hostName ||
       Date.now() - existing.lastSeenAt > 3600_000
     ) {
-      known[this.deviceConfig.hostId] = toKnownHostRecord(this.deviceConfig);
+      known[this.deviceConfig.hostId] = toKnownHostRecord(
+        this.deviceConfig,
+        this.deviceHints
+      );
       this.settings.knownHosts = known;
       dirty = true;
     }
@@ -2067,7 +2156,7 @@ export default class AgentPostPlugin extends Plugin {
       if (!contact.filePath || contact.hostId || contact.host) continue;
       if (!contact.threadId) continue;
       const adapter = this.getAdapter(contact.provider);
-      const owns = await adapter.hasLocalThread(contact.threadId).catch(() => false);
+      const owns = await adapter.hasLocalThread?.(contact.threadId).catch(() => false);
       if (!owns) continue;
       if (!(await this.vaultBridge.exists(contact.filePath))) continue;
       await this.vaultBridge.process(contact.filePath, (doc) =>
@@ -2090,7 +2179,7 @@ export default class AgentPostPlugin extends Plugin {
   ): Promise<void> {
     const adapter = this.getAdapter(provider);
     const hasLocal = oldThreadId
-      ? await adapter.hasLocalThread(oldThreadId).catch(() => false)
+      ? await (adapter.hasLocalThread?.(oldThreadId).catch(() => false) ?? Promise.resolve(false))
       : false;
 
     await this.vaultBridge.process(file.path, (doc) => {

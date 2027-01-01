@@ -1,4 +1,3 @@
-import * as path from "path";
 import {
   ActiveRunSteerController,
   AgentAdapter,
@@ -1230,7 +1229,7 @@ export class RelayEngine {
 
     for (const item of candidatePaths) {
       if (attachments.length >= 6) break;
-      const ext = path.extname(item.rawPath).toLowerCase();
+      const ext = getLowerExtname(item.rawPath);
       const mimeType = MIME_BY_EXT[ext];
       if (!mimeType) continue;
 
@@ -1243,7 +1242,7 @@ export class RelayEngine {
       attachments.push({
         link: item.link,
         filePath: resolved,
-        absPath: path.join(vaultRoot, resolved),
+        absPath: joinVaultFsPath(vaultRoot, resolved),
         mimeType,
       });
     }
@@ -1306,4 +1305,20 @@ function buildForkSeedExcerpt(threadMarkdown: string, maxChars: number): string 
   const trimmed = body.trim();
   if (trimmed.length <= maxChars) return trimmed;
   return "...(earlier turns omitted)...\n\n" + trimmed.slice(-maxChars);
+}
+
+function getLowerExtname(rawPath: string): string {
+  const clean = rawPath.split(/[?#]/)[0];
+  const slash = Math.max(clean.lastIndexOf("/"), clean.lastIndexOf("\\"));
+  const base = slash >= 0 ? clean.slice(slash + 1) : clean;
+  const dot = base.lastIndexOf(".");
+  return dot > 0 ? base.slice(dot).toLowerCase() : "";
+}
+
+function joinVaultFsPath(vaultRoot: string, relPath: string): string {
+  if (!vaultRoot) return relPath;
+  const sep = vaultRoot.includes("\\") && !vaultRoot.includes("/") ? "\\" : "/";
+  const cleanRoot = vaultRoot.replace(/[\\/]+$/, "");
+  const cleanRel = relPath.replace(/^[\\/]+/, "").replace(/\//g, sep);
+  return `${cleanRoot}${sep}${cleanRel}`;
 }

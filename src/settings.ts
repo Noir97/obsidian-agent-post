@@ -36,78 +36,94 @@ export class AgentPostSettingTab extends PluginSettingTab {
           })
       );
 
-    // Runtime diagnostics block
-    const diagBox = containerEl.createDiv({ cls: "ap-diag-box" });
-    diagBox.createEl("div", {
-      text: t("settings.diagIntro"),
-      cls: "ap-diag-text",
-    });
+    const isMobile = this.plugin.isMobileClient;
 
-    new Setting(containerEl)
-      .setName(t("settings.diagName"))
-      .setDesc(t("settings.diagDesc"))
-      .addButton((btn) =>
-        btn
-          .setButtonText(t("settings.diagBtn"))
-          .setCta()
-          .onClick(async () => {
-            btn.setDisabled(true);
-            btn.setButtonText(t("settings.diagRunning"));
-            diagBox.empty();
-            try {
-              const results = await this.plugin.detectRuntimes();
-              for (const r of results) {
-                const row = diagBox.createDiv({ cls: "ap-diag-row" });
-                const icon = r.available ? "✅" : "❌";
-                row.setText(
-                  `${icon} ${r.provider.toUpperCase()}: ${
-                    r.available
-                      ? `${r.version || "OK"} (${r.executablePath})${r.authHint ? " · " + r.authHint : ""}`
-                      : r.error || "Not found"
-                  }`
-                );
+    if (isMobile) {
+      const mobileBanner = containerEl.createDiv({ cls: "ap-mobile-banner" });
+      mobileBanner.createDiv({
+        text: t("settings.mobileBannerTitle"),
+        cls: "ap-mobile-banner-title",
+      });
+      mobileBanner.createDiv({
+        text: t("settings.mobileBannerDesc"),
+        cls: "ap-mobile-banner-desc",
+      });
+    } else {
+      // Runtime diagnostics block (Desktop only)
+      const diagBox = containerEl.createDiv({ cls: "ap-diag-box" });
+      diagBox.createEl("div", {
+        text: t("settings.diagIntro"),
+        cls: "ap-diag-text",
+      });
+
+      new Setting(containerEl)
+        .setName(t("settings.diagName"))
+        .setDesc(t("settings.diagDesc"))
+        .addButton((btn) =>
+          btn
+            .setButtonText(t("settings.diagBtn"))
+            .setCta()
+            .onClick(async () => {
+              btn.setDisabled(true);
+              btn.setButtonText(t("settings.diagRunning"));
+              diagBox.empty();
+              try {
+                const results = await this.plugin.detectRuntimes();
+                for (const r of results) {
+                  const row = diagBox.createDiv({ cls: "ap-diag-row" });
+                  const icon = r.available ? "✅" : "❌";
+                  row.setText(
+                    `${icon} ${r.provider.toUpperCase()}: ${
+                      r.available
+                        ? `${r.version || "OK"} (${r.executablePath})${r.authHint ? " · " + r.authHint : ""}`
+                        : r.error || "Not found"
+                    }`
+                  );
+                }
+              } finally {
+                btn.setDisabled(false);
+                btn.setButtonText(t("settings.diagBtn"));
               }
-            } finally {
-              btn.setDisabled(false);
-              btn.setButtonText(t("settings.diagBtn"));
-            }
-          })
-      );
+            })
+        );
+    }
 
     containerEl.createEl("h3", { text: t("settings.sectionDevice") });
 
-    new Setting(containerEl)
-      .setName("本机设备角色")
-      .setDesc(
-        `当前设备 ID：${this.plugin.deviceConfig.hostId}。备用电脑选「仅客户端模式」可保留全部快捷键、右键引用与侧栏状态，但绝不抢单执行。`
-      )
-      .addDropdown((d) =>
-        d
-          .addOption("runner", "执行机 (Runner · 执行归属本机的会话)")
-          .addOption("client", "仅客户端 (Client-only · 交由其他执行机同步执行)")
-          .setValue(this.plugin.deviceConfig.role)
-          .onChange(async (val) => {
-            this.plugin.deviceConfig.role = val as DeviceRole;
-            await this.plugin.saveDeviceConfig();
-            this.plugin.refreshStatusBar();
-            this.display();
-          })
-      );
+    if (!isMobile) {
+      new Setting(containerEl)
+        .setName("本机设备角色")
+        .setDesc(
+          `当前设备 ID：${this.plugin.deviceConfig.hostId}。备用电脑选「仅客户端模式」可保留全部快捷键、右键引用与侧栏状态，但绝不抢单执行。`
+        )
+        .addDropdown((d) =>
+          d
+            .addOption("runner", "执行机 (Runner · 执行归属本机的会话)")
+            .addOption("client", "仅客户端 (Client-only · 交由其他执行机同步执行)")
+            .setValue(this.plugin.deviceConfig.role)
+            .onChange(async (val) => {
+              this.plugin.deviceConfig.role = val as DeviceRole;
+              await this.plugin.saveDeviceConfig();
+              this.plugin.refreshStatusBar();
+              this.display();
+            })
+        );
 
-    new Setting(containerEl)
-      .setName("本机显示名称 (host)")
-      .setDesc("写入新建/绑定会话的 frontmatter，便于多台 PC 区分会话归属")
-      .addText((t) =>
-        t
-          .setPlaceholder("My-MacBook-Pro")
-          .setValue(this.plugin.deviceConfig.hostName)
-          .onChange(async (val) => {
-            const clean = val.trim();
-            if (!clean) return;
-            this.plugin.deviceConfig.hostName = clean;
-            await this.plugin.saveDeviceConfig();
-          })
-      );
+      new Setting(containerEl)
+        .setName("本机显示名称 (host)")
+        .setDesc("写入新建/绑定会话的 frontmatter，便于多台 PC 区分会话归属")
+        .addText((t) =>
+          t
+            .setPlaceholder("My-MacBook-Pro")
+            .setValue(this.plugin.deviceConfig.hostName)
+            .onChange(async (val) => {
+              const clean = val.trim();
+              if (!clean) return;
+              this.plugin.deviceConfig.hostName = clean;
+              await this.plugin.saveDeviceConfig();
+            })
+        );
+    }
 
     const knownHostList = Object.values(this.plugin.settings.knownHosts ?? {});
     if (knownHostList.length > 0) {
@@ -244,18 +260,20 @@ export class AgentPostSettingTab extends PluginSettingTab {
           })
       );
 
-    new Setting(containerEl)
-      .setName("Codex CLI 路径（仅存本机，留空自动探测）")
-      .setDesc("自动兼容 macOS NVM / Homebrew / ChatGPT.app 内置路径，不会覆盖其他电脑的路径")
-      .addText((t) =>
-        t
-          .setPlaceholder("自动探测")
-          .setValue(this.plugin.deviceConfig.codexPath)
-          .onChange(async (val) => {
-            this.plugin.deviceConfig.codexPath = val.trim();
-            await this.plugin.saveDeviceConfig();
-          })
-      );
+    if (!isMobile) {
+      new Setting(containerEl)
+        .setName("Codex CLI 路径（仅存本机，留空自动探测）")
+        .setDesc("自动兼容 macOS NVM / Homebrew / ChatGPT.app 内置路径，不会覆盖其他电脑的路径")
+        .addText((t) =>
+          t
+            .setPlaceholder("自动探测")
+            .setValue(this.plugin.deviceConfig.codexPath)
+            .onChange(async (val) => {
+              this.plugin.deviceConfig.codexPath = val.trim();
+              await this.plugin.saveDeviceConfig();
+            })
+        );
+    }
 
     new Setting(containerEl)
       .setName("Codex 默认模型（留空使用 CLI 默认）")
@@ -269,18 +287,20 @@ export class AgentPostSettingTab extends PluginSettingTab {
           })
       );
 
-    new Setting(containerEl)
-      .setName("Antigravity (agy) CLI 路径（仅存本机，留空自动探测）")
-      .setDesc("默认探测 ~/.local/bin/agy 与 PATH，仅存本机不跨设备覆盖")
-      .addText((t) =>
-        t
-          .setPlaceholder("自动探测")
-          .setValue(this.plugin.deviceConfig.agyPath)
-          .onChange(async (val) => {
-            this.plugin.deviceConfig.agyPath = val.trim();
-            await this.plugin.saveDeviceConfig();
-          })
-      );
+    if (!isMobile) {
+      new Setting(containerEl)
+        .setName("Antigravity (agy) CLI 路径（仅存本机，留空自动探测）")
+        .setDesc("默认探测 ~/.local/bin/agy 与 PATH，仅存本机不跨设备覆盖")
+        .addText((t) =>
+          t
+            .setPlaceholder("自动探测")
+            .setValue(this.plugin.deviceConfig.agyPath)
+            .onChange(async (val) => {
+              this.plugin.deviceConfig.agyPath = val.trim();
+              await this.plugin.saveDeviceConfig();
+            })
+        );
+    }
 
     new Setting(containerEl)
       .setName("Antigravity 默认模型（留空使用 CLI 默认）")
@@ -295,18 +315,20 @@ export class AgentPostSettingTab extends PluginSettingTab {
           })
       );
 
-    new Setting(containerEl)
-      .setName("Claude Code (claude) CLI 路径（仅存本机，留空自动探测）")
-      .setDesc("默认探测 ~/.local/bin/claude 与 PATH，支持原生 stream-json 与 --resume")
-      .addText((t) =>
-        t
-          .setPlaceholder("自动探测")
-          .setValue(this.plugin.deviceConfig.claudePath)
-          .onChange(async (val) => {
-            this.plugin.deviceConfig.claudePath = val.trim();
-            await this.plugin.saveDeviceConfig();
-          })
-      );
+    if (!isMobile) {
+      new Setting(containerEl)
+        .setName("Claude Code (claude) CLI 路径（仅存本机，留空自动探测）")
+        .setDesc("默认探测 ~/.local/bin/claude 与 PATH，支持原生 stream-json 与 --resume")
+        .addText((t) =>
+          t
+            .setPlaceholder("自动探测")
+            .setValue(this.plugin.deviceConfig.claudePath)
+            .onChange(async (val) => {
+              this.plugin.deviceConfig.claudePath = val.trim();
+              await this.plugin.saveDeviceConfig();
+            })
+        );
+    }
 
     new Setting(containerEl)
       .setName("Claude Code 默认模型（留空使用 CLI 默认）")
@@ -321,18 +343,20 @@ export class AgentPostSettingTab extends PluginSettingTab {
           })
       );
 
-    new Setting(containerEl)
-      .setName("WorkBuddy / CodeBuddy CLI 路径（仅存本机，留空自动探测）")
-      .setDesc("自动探测 PATH 上的 codebuddy/cbc 或 WorkBuddy.app 内置 CLI（附带内置 Node 22）")
-      .addText((t) =>
-        t
-          .setPlaceholder("自动探测")
-          .setValue(this.plugin.deviceConfig.workbuddyPath)
-          .onChange(async (val) => {
-            this.plugin.deviceConfig.workbuddyPath = val.trim();
-            await this.plugin.saveDeviceConfig();
-          })
-      );
+    if (!isMobile) {
+      new Setting(containerEl)
+        .setName("WorkBuddy / CodeBuddy CLI 路径（仅存本机，留空自动探测）")
+        .setDesc("自动探测 PATH 上的 codebuddy/cbc 或 WorkBuddy.app 内置 CLI（附带内置 Node 22）")
+        .addText((t) =>
+          t
+            .setPlaceholder("自动探测")
+            .setValue(this.plugin.deviceConfig.workbuddyPath)
+            .onChange(async (val) => {
+              this.plugin.deviceConfig.workbuddyPath = val.trim();
+              await this.plugin.saveDeviceConfig();
+            })
+        );
+    }
 
     new Setting(containerEl)
       .setName("WorkBuddy 默认模型（留空使用 CLI 默认）")

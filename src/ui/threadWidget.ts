@@ -24,6 +24,8 @@ export interface ThreadWidgetCallbacks {
   getActiveRun: (filePath: string) => ActiveRunState | undefined;
   getExternalRun?: (filePath: string) => ExternalActiveRun | undefined;
   getRemoteOwnerLabel?: (filePath: string) => string | null;
+  getRemoteRunningOwner?: (filePath: string) => string | null;
+  isMobile?: () => boolean;
   subscribeActiveRuns?: (listener: () => void) => () => void;
   onTriggerSend: (filePath: string) => void;
   onCancelRun: (filePath: string) => void;
@@ -31,11 +33,34 @@ export interface ThreadWidgetCallbacks {
   onManageRoomParticipants?: (filePath: string) => void;
 }
 
+/**
+ * Binds button activation cleanly across Desktop mouse (mousedown without stealing
+ * CodeMirror focus, deduplicated against trailing click) and Mobile touch (click).
+ */
+function bindButtonTap(btn: HTMLButtonElement, fn: () => void): void {
+  let handled = false;
+  btn.addEventListener("mousedown", (e) => {
+    e.preventDefault();
+    handled = true;
+    fn();
+    window.setTimeout(() => {
+      handled = false;
+    }, 400);
+  });
+  btn.addEventListener("click", (e) => {
+    if (handled) return;
+    e.preventDefault();
+    fn();
+  });
+}
+
 class DraftActionBarWidget extends WidgetType {
   private readonly isRunning: boolean;
   private readonly isExternalRunning: boolean;
   private readonly runReceiptKey: string;
   private readonly remoteOwnerLabel: string | null;
+  private readonly remoteRunningOwner: string | null;
+  private readonly isMobile: boolean;
 
   constructor(
     private filePath: string,
@@ -43,6 +68,8 @@ class DraftActionBarWidget extends WidgetType {
     run: ActiveRunState | undefined,
     extRun: ExternalActiveRun | undefined,
     remoteOwnerLabel: string | null,
+    remoteRunningOwner: string | null,
+    isMobile: boolean,
     private callbacks: ThreadWidgetCallbacks
   ) {
     super();
@@ -50,6 +77,8 @@ class DraftActionBarWidget extends WidgetType {
     this.isExternalRunning = !run && Boolean(extRun);
     this.runReceiptKey = run?.receiptKey ?? (extRun ? `ext:${extRun.threadId}` : "");
     this.remoteOwnerLabel = remoteOwnerLabel;
+    this.remoteRunningOwner = remoteRunningOwner;
+    this.isMobile = isMobile;
   }
 
   /**
@@ -63,7 +92,9 @@ class DraftActionBarWidget extends WidgetType {
       this.isRunning === other.isRunning &&
       this.isExternalRunning === other.isExternalRunning &&
       this.runReceiptKey === other.runReceiptKey &&
-      this.remoteOwnerLabel === other.remoteOwnerLabel
+      this.remoteOwnerLabel === other.remoteOwnerLabel &&
+      this.remoteRunningOwner === other.remoteRunningOwner &&
+      this.isMobile === other.isMobile
     );
   }
 
@@ -127,10 +158,7 @@ class DraftActionBarWidget extends WidgetType {
       steerBtn.className = "ap-inline-btn ap-inline-btn-primary mod-cta";
       steerBtn.textContent = t("bar.steer");
       steerBtn.type = "button";
-      steerBtn.onmousedown = (e) => {
-        e.preventDefault();
-        this.callbacks.onTriggerSend(this.filePath);
-      };
+      bindButtonTap(steerBtn, () => this.callbacks.onTriggerSend(this.filePath));
       btnGroup.appendChild(steerBtn);
 
       actionRow.appendChild(btnGroup);
@@ -184,12 +212,11 @@ class DraftActionBarWidget extends WidgetType {
         syncLiveState();
       }, 1000);
 
-      stopBtn.onmousedown = (e) => {
-        e.preventDefault();
+      bindButtonTap(stopBtn, () => {
         window.clearInterval(ticker);
         unsubscribe?.();
         this.callbacks.onCancelRun(this.filePath);
-      };
+      });
 
       return host;
     }
@@ -231,11 +258,55 @@ class DraftActionBarWidget extends WidgetType {
       sendBtn.className = "ap-inline-btn";
       sendBtn.textContent = t("bar.forceSend");
       sendBtn.type = "button";
-      sendBtn.onmousedown = (e) => {
-        e.preventDefault();
-        this.callbacks.onTriggerSend(this.filePath);
-      };
+      bindButtonTap(sendBtn, () => this.callbacks.onTriggerSend(this.filePath));
       wrap.appendChild(sendBtn);
+
+      return host;
+    }
+
+    // Remote host is currently executing this thread (observed via synced frontmatter `status: running`)
+    if (this.remoteRunningOwner) {
+      wrap.className = "ap-inline-bar ap-inline-bar-running ap-inline-bar-remote-running";
+
+      const statusRow = document.createElement("div");
+      statusRow.className = "ap-bar-status-row";
+
+      const spinner = document.createElement("span");
+      spinner.className = "ap-bar-spinner";
+      statusRow.appendChild(spinner);
+
+      const status = document.createElement("span");
+      status.className = "ap-inline-status";
+      status.textContent = t("bar.hintRemoteRunning", {
+        host: this.remoteRunningOwner,
+      });
+      statusRow.appendChild(status);
+      wrap.appendChild(statusRow);
+
+      const actionRow = document.createElement("div");
+      actionRow.className = "ap-bar-action-row";
+
+      const btnGroup = document.createElement("div");
+      btnGroup.className = "ap-bar-actions";
+
+      const steerBtn = document.createElement("button");
+      steerBtn.className = "ap-inline-btn ap-inline-btn-primary mod-cta";
+      steerBtn.textContent = this.isMobile
+        ? t("bar.steerRemoteMobile", { host: this.remoteRunningOwner })
+        : t("bar.steerRemote", { host: this.remoteRunningOwner });
+      steerBtn.type = "button";
+      bindButtonTap(steerBtn, () => this.callbacks.onTriggerSend(this.filePath));
+      btnGroup.appendChild(steerBtn);
+
+      const switchBtn = document.createElement("button");
+      switchBtn.className = "ap-inline-btn";
+      switchBtn.textContent = this.isRoom ? t("bar.onlyOne") : t("bar.switchAgent");
+      switchBtn.type = "button";
+      bindButtonTap(switchBtn, () => this.callbacks.onSwitchTarget(this.filePath));
+      btnGroup.appendChild(switchBtn);
+
+      actionRow.appendChild(btnGroup);
+      wrap.appendChild(actionRow);
 
       return host;
     }
@@ -249,13 +320,14 @@ class DraftActionBarWidget extends WidgetType {
     const sendBtn = document.createElement("button");
     sendBtn.className = "ap-inline-btn ap-inline-btn-primary mod-cta";
     sendBtn.textContent = this.remoteOwnerLabel
-      ? t("bar.sendRemote", { host: this.remoteOwnerLabel })
-      : t("bar.send");
+      ? this.isMobile
+        ? t("bar.sendRemoteMobile", { host: this.remoteOwnerLabel })
+        : t("bar.sendRemote", { host: this.remoteOwnerLabel })
+      : this.isMobile
+        ? t("bar.sendMobile")
+        : t("bar.send");
     sendBtn.type = "button";
-    sendBtn.onmousedown = (e) => {
-      e.preventDefault();
-      this.callbacks.onTriggerSend(this.filePath);
-    };
+    bindButtonTap(sendBtn, () => this.callbacks.onTriggerSend(this.filePath));
     btnGroup.appendChild(sendBtn);
 
     if (this.isRoom && this.callbacks.onManageRoomParticipants) {
@@ -263,10 +335,9 @@ class DraftActionBarWidget extends WidgetType {
       membersBtn.className = "ap-inline-btn";
       membersBtn.textContent = t("bar.manageMembers");
       membersBtn.type = "button";
-      membersBtn.onmousedown = (e) => {
-        e.preventDefault();
-        this.callbacks.onManageRoomParticipants?.(this.filePath);
-      };
+      bindButtonTap(membersBtn, () =>
+        this.callbacks.onManageRoomParticipants?.(this.filePath)
+      );
       btnGroup.appendChild(membersBtn);
     }
 
@@ -274,10 +345,7 @@ class DraftActionBarWidget extends WidgetType {
     switchBtn.className = "ap-inline-btn";
     switchBtn.textContent = this.isRoom ? t("bar.onlyOne") : t("bar.switchAgent");
     switchBtn.type = "button";
-    switchBtn.onmousedown = (e) => {
-      e.preventDefault();
-      this.callbacks.onSwitchTarget(this.filePath);
-    };
+    bindButtonTap(switchBtn, () => this.callbacks.onSwitchTarget(this.filePath));
     btnGroup.appendChild(switchBtn);
 
     wrap.appendChild(btnGroup);
@@ -285,7 +353,9 @@ class DraftActionBarWidget extends WidgetType {
     const hint = document.createElement("span");
     hint.className = "ap-inline-hint";
     hint.textContent = this.remoteOwnerLabel
-      ? t("bar.hintRemote", { host: this.remoteOwnerLabel })
+      ? this.isMobile
+        ? t("bar.hintRemoteMobile", { host: this.remoteOwnerLabel })
+        : t("bar.hintRemote", { host: this.remoteOwnerLabel })
       : t("bar.hintIdle");
     wrap.appendChild(hint);
 
@@ -323,6 +393,9 @@ function buildDecorationsFromState(
   const extRun = run ? undefined : callbacks.getExternalRun?.(filePath);
   const remoteOwnerLabel =
     !run && !extRun ? callbacks.getRemoteOwnerLabel?.(filePath) ?? null : null;
+  const remoteRunningOwner =
+    !run && !extRun ? callbacks.getRemoteRunningOwner?.(filePath) ?? null : null;
+  const isMobile = Boolean(callbacks.isMobile?.());
   const builder = new RangeSetBuilder<Decoration>();
 
   let targetLineNum = -1;
@@ -351,6 +424,8 @@ function buildDecorationsFromState(
           run,
           extRun,
           remoteOwnerLabel,
+          remoteRunningOwner,
+          isMobile,
           callbacks
         ),
         block: true,

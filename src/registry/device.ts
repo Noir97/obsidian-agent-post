@@ -1,7 +1,4 @@
-import { randomBytes } from "crypto";
-import * as os from "os";
 import {
-  DeviceRole,
   KnownHostRecord,
   LocalDeviceConfig,
   ReceiptRecord,
@@ -9,6 +6,15 @@ import {
 
 const DEVICE_CONFIG_KEY = "agent-post:device-config:v1";
 const RECEIPTS_KEY_PREFIX = "agent-post:receipts:v1:";
+
+export interface DeviceRuntimeHints {
+  isMobile?: boolean;
+  isIos?: boolean;
+  isAndroid?: boolean;
+  hostName?: string;
+  platform?: string;
+  hostPrefix?: string;
+}
 
 export type HostOwnershipDecision =
   | { action: "run"; backfillHost?: boolean }
@@ -22,29 +28,66 @@ export type HostOwnershipDecision =
       ownerLabel?: string;
     };
 
-export function getDefaultHostName(): string {
-  try {
-    const raw = os.hostname().trim().replace(/\.local$/i, "");
-    return raw || "Local-PC";
-  } catch {
-    return "Local-PC";
+function randomHex4Bytes(): string {
+  const bytes = new Uint8Array(4);
+  if (
+    typeof globalThis !== "undefined" &&
+    globalThis.crypto &&
+    typeof globalThis.crypto.getRandomValues === "function"
+  ) {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < 4; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
   }
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
 }
 
-export function getPlatformLabel(): string {
-  if (process.platform === "darwin") return "macOS";
-  if (process.platform === "win32") return "Windows";
-  return "Linux";
+export function getDefaultHostName(hints?: DeviceRuntimeHints): string {
+  if (hints?.hostName?.trim()) return hints.hostName.trim();
+  if (hints?.isMobile) {
+    if (hints.isIos) return "iPhone-iPad";
+    if (hints.isAndroid) return "Android";
+    return "Mobile-Client";
+  }
+  return "Local-PC";
 }
 
-export function generateShortHostId(): string {
-  const prefix =
-    process.platform === "darwin"
-      ? "mac"
-      : process.platform === "win32"
-        ? "win"
-        : "lin";
-  return `${prefix}-${randomBytes(4).toString("hex")}`;
+export function getPlatformLabel(hints?: DeviceRuntimeHints): string {
+  if (hints?.platform) return hints.platform;
+  if (hints?.isMobile) {
+    if (hints.isIos) return "iOS";
+    if (hints.isAndroid) return "Android";
+    return "Mobile";
+  }
+  if (typeof process !== "undefined" && process.platform) {
+    if (process.platform === "darwin") return "macOS";
+    if (process.platform === "win32") return "Windows";
+    return "Linux";
+  }
+  return "Desktop";
+}
+
+export function generateShortHostId(hints?: DeviceRuntimeHints): string {
+  let prefix = hints?.hostPrefix;
+  if (!prefix) {
+    if (hints?.isMobile) {
+      prefix = hints.isIos ? "ios" : hints.isAndroid ? "and" : "mob";
+    } else if (typeof process !== "undefined" && process.platform) {
+      prefix =
+        process.platform === "darwin"
+          ? "mac"
+          : process.platform === "win32"
+            ? "win"
+            : "lin";
+    } else {
+      prefix = "dev";
+    }
+  }
+  return `${prefix}-${randomHex4Bytes()}`;
 }
 
 export function createDefaultLocalDeviceConfig(
@@ -53,12 +96,13 @@ export function createDefaultLocalDeviceConfig(
     agyPath?: string;
     claudePath?: string;
     workbuddyPath?: string;
-  }
+  },
+  hints?: DeviceRuntimeHints
 ): LocalDeviceConfig {
   return {
-    hostId: generateShortHostId(),
-    hostName: getDefaultHostName(),
-    role: "runner",
+    hostId: generateShortHostId(hints),
+    hostName: getDefaultHostName(hints),
+    role: hints?.isMobile ? "client" : "runner",
     codexPath: legacyOverrides?.codexPath ?? "",
     agyPath: legacyOverrides?.agyPath ?? "",
     claudePath: legacyOverrides?.claudePath ?? "",
@@ -67,16 +111,19 @@ export function createDefaultLocalDeviceConfig(
 }
 
 /**
- * Loads per-machine settings from Electron/browser `localStorage` (NEVER synced by iCloud).
- * Migrates legacy CLI paths from shared `data.json` on first run only.
+ * Loads per-machine settings from Electron/WebView `localStorage` (NEVER synced by iCloud).
+ * On Obsidian Mobile (`hints.isMobile === true`), role is strictly enforced as `"client"`.
  */
-export function loadLocalDeviceConfig(legacyOverrides?: {
-  codexPath?: string;
-  agyPath?: string;
-  claudePath?: string;
-  workbuddyPath?: string;
-}): LocalDeviceConfig {
-  const fallback = createDefaultLocalDeviceConfig(legacyOverrides);
+export function loadLocalDeviceConfig(
+  legacyOverrides?: {
+    codexPath?: string;
+    agyPath?: string;
+    claudePath?: string;
+    workbuddyPath?: string;
+  },
+  hints?: DeviceRuntimeHints
+): LocalDeviceConfig {
+  const fallback = createDefaultLocalDeviceConfig(legacyOverrides, hints);
   if (typeof window === "undefined" || !window.localStorage) {
     return fallback;
   }
@@ -96,7 +143,11 @@ export function loadLocalDeviceConfig(legacyOverrides?: {
         typeof parsed.hostName === "string" && parsed.hostName.trim()
           ? parsed.hostName.trim()
           : fallback.hostName,
-      role: parsed.role === "client" ? "client" : "runner",
+      role: hints?.isMobile
+        ? "client"
+        : parsed.role === "client"
+          ? "client"
+          : "runner",
       codexPath:
         typeof parsed.codexPath === "string"
           ? parsed.codexPath
@@ -164,19 +215,22 @@ export function saveLocalReceipts(
   }
 }
 
-export function toKnownHostRecord(cfg: LocalDeviceConfig): KnownHostRecord {
+export function toKnownHostRecord(
+  cfg: LocalDeviceConfig,
+  hints?: DeviceRuntimeHints
+): KnownHostRecord {
   return {
     hostId: cfg.hostId,
     hostName: cfg.hostName,
-    platform: getPlatformLabel(),
+    platform: getPlatformLabel(hints),
     lastSeenAt: Date.now(),
   };
 }
 
 /**
  * Pure deterministic multi-host routing rule:
- * Guarantees that across multiple PCs syncing the same Vault via iCloud/Git/Obsidian Sync,
- * at most ONE machine claims and executes any given thread or new request.
+ * Guarantees that across multiple PCs and mobile devices syncing the same Vault via iCloud/Git/Obsidian Sync,
+ * at most ONE desktop runner machine claims and executes any given thread or new request.
  */
 export function evaluateHostOwnership(opts: {
   device: Pick<LocalDeviceConfig, "hostId" | "hostName" | "role">;
@@ -195,7 +249,7 @@ export function evaluateHostOwnership(opts: {
     return id?.trim() || undefined;
   };
 
-  // 1. Client-only machines NEVER execute CLI runs
+  // 1. Client-only machines (including Mobile clients) NEVER execute CLI runs
   if (opts.device.role === "client") {
     return {
       action: "skip",
