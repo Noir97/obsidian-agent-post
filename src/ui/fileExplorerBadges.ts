@@ -92,7 +92,7 @@ const AP_OWN_CLASSES = [
 ];
 
 function isOurInjectedNode(node: Node): boolean {
-  if (!(node instanceof HTMLElement)) return false;
+  if (!node.instanceOf(HTMLElement)) return false;
   return AP_OWN_CLASSES.some((cls) => node.classList.contains(cls));
 }
 
@@ -597,9 +597,10 @@ export class FileExplorerStatusDecorator {
     titleEl.dataset.apRenderSig = spec.renderSig;
 
     // 1. Left status indicator before filename
-    const iconEl = document.createElement("span");
-    iconEl.className = `ap-nav-status-icon ap-nav-status-${spec.effectiveStatus}`;
-    iconEl.setAttribute("aria-label", spec.tooltip);
+    const iconEl = createSpan({
+      cls: `ap-nav-status-icon ap-nav-status-${spec.effectiveStatus}`,
+      attr: { "aria-label": spec.tooltip },
+    });
 
     const contentEl = titleEl.querySelector(":scope > .nav-file-title-content");
     if (contentEl) {
@@ -609,11 +610,11 @@ export class FileExplorerStatusDecorator {
     }
 
     // 2. Right-side compact status / platform tag
-    const badgeEl = document.createElement("span");
-    badgeEl.className = `ap-nav-status-badge ap-nav-badge-${spec.badgeVariant}`;
-    badgeEl.textContent = spec.badgeText;
-    badgeEl.setAttribute("aria-label", spec.tooltip);
-    titleEl.appendChild(badgeEl);
+    titleEl.createSpan({
+      cls: `ap-nav-status-badge ap-nav-badge-${spec.badgeVariant}`,
+      text: spec.badgeText,
+      attr: { "aria-label": spec.tooltip },
+    });
   }
 
   private applyInboxBadge(
@@ -644,11 +645,11 @@ export class FileExplorerStatusDecorator {
     titleEl.dataset.apStatus = variant;
     titleEl.dataset.apRenderSig = sig;
 
-    const badgeEl = document.createElement("span");
-    badgeEl.className = `ap-nav-status-badge ap-nav-badge-${variant} ap-nav-inbox-count`;
-    badgeEl.textContent = String(attentionCount);
-    badgeEl.setAttribute("aria-label", t("folder.inboxAria", { tooltip }));
-    titleEl.appendChild(badgeEl);
+    titleEl.createSpan({
+      cls: `ap-nav-status-badge ap-nav-badge-${variant} ap-nav-inbox-count`,
+      text: String(attentionCount),
+      attr: { "aria-label": t("folder.inboxAria", { tooltip }) },
+    });
   }
 
   private applyFolderBadge(
@@ -669,18 +670,21 @@ export class FileExplorerStatusDecorator {
     this.clearElementBadges(folderEl);
     folderEl.dataset.apRenderSig = sig;
 
-    const wrap = document.createElement("span");
-    wrap.className = "ap-nav-folder-badges";
-    wrap.setAttribute("aria-label", tooltip);
+    // Build off-DOM first so attaching the container triggers only one MutationObserver entry
+    // that `isOurInjectedNode` immediately ignores.
+    const wrap = createSpan({
+      cls: "ap-nav-folder-badges",
+      attr: { "aria-label": tooltip },
+    });
 
     for (const pill of pills) {
-      const pillEl = document.createElement("span");
-      pillEl.className = `ap-nav-folder-pill ap-nav-pill-${pill.kind}`;
-      const dot = document.createElement("span");
-      dot.className = `ap-nav-pill-dot ap-nav-status-${pill.kind}`;
-      pillEl.appendChild(dot);
-      pillEl.appendChild(document.createTextNode(String(pill.count)));
-      wrap.appendChild(pillEl);
+      const pillEl = wrap.createSpan({
+        cls: `ap-nav-folder-pill ap-nav-pill-${pill.kind}`,
+      });
+      pillEl.createSpan({
+        cls: `ap-nav-pill-dot ap-nav-status-${pill.kind}`,
+      });
+      pillEl.appendText(String(pill.count));
     }
 
     folderEl.appendChild(wrap);

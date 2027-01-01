@@ -200,7 +200,11 @@ export class AgyAdapter implements AgentAdapter {
       if (!line) continue;
       let obj: Record<string, unknown>;
       try {
-        obj = JSON.parse(line);
+        const parsed: unknown = JSON.parse(line);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          continue;
+        }
+        obj = parsed as Record<string, unknown>;
       } catch {
         continue;
       }
@@ -822,7 +826,11 @@ export function detectAgyTranscriptRunningState(
     if (!raw || !raw.startsWith("{")) continue;
     let obj: Record<string, unknown>;
     try {
-      obj = JSON.parse(raw);
+      const parsed: unknown = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        continue;
+      }
+      obj = parsed as Record<string, unknown>;
     } catch {
       continue;
     }

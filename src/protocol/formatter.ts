@@ -28,7 +28,7 @@ export function formatTurnCode(seq: number): string {
 }
 
 export function sanitizeHeadingSegment(text: string): string {
-  return text.replace(/[#|\[\]^]/g, "").trim();
+  return text.replace(/[#|[\]^]/g, "").trim();
 }
 
 export function buildTurnHeading(
@@ -347,13 +347,15 @@ export interface CommitSteerTurnOptions {
   senderHandle: string;
   mode: "native" | "cancel-and-resend";
   nextDefaultTarget: string;
+  replaceDraftZone?: boolean;
   receiptKey?: string;
   timestamp?: string;
 }
 
 /**
- * Commits a mid-turn Steering message right before the bottom `---` + `## @me` draft zone
- * and resets the bottom draft zone to a fresh blank `## @me` for further steering/drafting.
+ * Commits a mid-turn Steering message right before the bottom `---` + `## @me` draft zone.
+ * Only resets the bottom draft zone when `replaceDraftZone` is true (default), preserving
+ * any newer draft the user started typing while the steer call was in flight.
  */
 export function commitSteerTurnAndResetDraft(
   opts: CommitSteerTurnOptions
@@ -372,7 +374,7 @@ export function commitSteerTurnAndResetDraft(
   const block = [`### ${heading}`, meta, "", opts.steerText.trim()].join("\n");
 
   const nextDoc = insertBeforeDraftZone(opts.markdown, block, {
-    replaceDraftZone: true,
+    replaceDraftZone: opts.replaceDraftZone ?? true,
     nextDefaultTarget: opts.nextDefaultTarget,
   });
 
@@ -1023,7 +1025,7 @@ export function markInlineLineAndEmbed(
     return markdown;
   }
 
-  const original = lines[lineIndex];
+  const original = lines[lineIndex].replace(/\s*%%\s*ap:running=[^%]+%%/g, "");
   const stamped = original.includes(`ap:done=${receiptKey}`)
     ? original
     : `${original} %% ap:done=${receiptKey} %%`;
@@ -1051,7 +1053,7 @@ export function appendErrorAfterLine(
 ): string {
   const lines = markdown.split(/\r?\n/);
   if (lineIndex < 0 || lineIndex >= lines.length) return markdown;
-  const original = lines[lineIndex];
+  const original = lines[lineIndex].replace(/\s*%%\s*ap:running=[^%]+%%/g, "");
   const updatedLine = isDraftGate
     ? original.replace(/\[[xX]\]/, "[ ]")
     : original.includes(`ap:error=${receiptKey}`)
@@ -1293,4 +1295,44 @@ function inferNextTurnSeq(markdown: string): number {
     if (n > max) max = n;
   }
   return max + 1;
+}
+
+/**
+ * Switches the `@target` on the bottom unchecked draft gate line while preserving
+ * any trailing `-> [[Note#Heading]]` destination suffix.
+ */
+export function switchDraftGateTarget(
+  markdown: string,
+  targetHandle: string
+): string {
+  const draft = findDraftZone(markdown);
+  if (!draft || draft.checked) return markdown;
+  const lines = markdown.split(/\r?\n/);
+  const rawLine = lines[draft.gateLine];
+  if (rawLine === undefined) return markdown;
+  const destMatch = /\s*(?:->|→)\s*\[\[[^[\]|]+\]\]\s*$/.exec(rawLine);
+  const destSuffix = destMatch ? ` ${destMatch[0].trim()}` : "";
+  lines[draft.gateLine] = `- [ ] 发送给 @${targetHandle}${destSuffix}`;
+  return lines.join("\n");
+}
+
+/**
+ * Ensures an Agent Thread / Room ends with a fresh unchecked `## @me` draft zone
+ * (used after a cross-agent bottom draft gate is stamped in-place).
+ */
+export function ensureTrailingDraftZone(
+  markdown: string,
+  defaultTarget: string
+): string {
+  if (findDraftZone(markdown)) return markdown;
+  const fresh = [
+    "---",
+    "",
+    "## @me",
+    "",
+    "",
+    `- [ ] 发送给 ${defaultTarget}`,
+    "",
+  ].join("\n");
+  return `${markdown.trimEnd()}\n\n${fresh}`;
 }

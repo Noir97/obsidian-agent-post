@@ -186,10 +186,10 @@ export function runQuickCommand(
       }
     }, timeoutMs);
 
-    child.stdout.on("data", (d) => {
+    child.stdout.on("data", (d: Buffer) => {
       stdout += d.toString("utf8");
     });
-    child.stderr.on("data", (d) => {
+    child.stderr.on("data", (d: Buffer) => {
       stderr += d.toString("utf8");
     });
     child.on("error", (err) => {
@@ -235,7 +235,7 @@ export async function querySqliteJson<T = Record<string, unknown>>(
     );
     if (res.exitCode === 0 && res.stdout.trim()) {
       try {
-        const parsed = JSON.parse(res.stdout.trim());
+        const parsed: unknown = JSON.parse(res.stdout.trim());
         return Array.isArray(parsed) ? (parsed as T[]) : [];
       } catch {
         // Fall through to Python fallback if sqlite3 version lacks `-json`
@@ -279,7 +279,7 @@ async function querySqliteViaPython<T>(
     );
     if (res.exitCode === 0 && res.stdout.trim()) {
       try {
-        const parsed = JSON.parse(res.stdout.trim());
+        const parsed: unknown = JSON.parse(res.stdout.trim());
         return Array.isArray(parsed) ? (parsed as T[]) : [];
       } catch {
         return [];

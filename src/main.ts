@@ -51,13 +51,11 @@ import {
   renderInitialInbox,
   renderNewRoomDocument,
   renderNewThreadDocument,
+  switchDraftGateTarget,
   updateRoomParticipants,
 } from "./protocol/formatter";
 import { splitFrontmatter, updateFrontmatter } from "./protocol/frontmatter";
-import {
-  findDraftZone,
-  UNCHECKED_DRAFT_GATE_RE,
-} from "./protocol/markdown";
+import { findDraftZone } from "./protocol/markdown";
 import { ALL_PROVIDER_IDS } from "./protocol/providers";
 import { RenameService } from "./services/renameService";
 import { AgentMentionSuggest } from "./ui/mentionSuggest";
@@ -132,7 +130,7 @@ export default class AgentPostPlugin extends Plugin {
     } else {
       // Lazily load Node/CLI adapters ONLY on Desktop so Obsidian Mobile (iOS/Android WebView)
       // never evaluates `require("child_process" | "fs" | "os")`.
-      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires -- Lazy-load Desktop Node adapters only behind Platform.isMobile check so mobile WebView never loads Node built-ins.
       const desktopMod = require("./adapters/desktopAdapters") as typeof import("./adapters/desktopAdapters");
       const hostInfo = desktopMod.getDesktopHostInfo();
       this.deviceHints = {
@@ -620,7 +618,7 @@ export default class AgentPostPlugin extends Plugin {
         if (this.app.vault.getAbstractFileByPath(stubFile.path) instanceof TFile) {
           const cur = await this.app.vault.read(stubFile);
           if (isBasesEmptyStub(cur)) {
-            await this.app.vault.trash(stubFile, false);
+            await this.app.fileManager.trashFile(stubFile);
           }
         }
       } catch {
@@ -876,26 +874,50 @@ export default class AgentPostPlugin extends Plugin {
         const contact = this.contacts.getByFilePath(file.path);
         if (!contact) return false;
         if (!checking) {
-          void (async () => {
+          this.runUiAsync(async () => {
+            if (this.relay.getActiveRunForFile(file.path)) {
+              new Notice("当前会话正在运行中，请先等待完成或停止后再换绑。");
+              return;
+            }
             const merged = await this.fetchMergedExternalThreads(80, true);
-            new ExternalThreadPickerModal(this.app, merged, async (chosen) => {
-              await this.vaultBridge.process(file.path, (doc) =>
-                updateFrontmatter(doc, {
-                  provider: chosen.provider,
-                  thread_id: chosen.externalId,
-                  app_source: chosen.provider === "agy" ? chosen.appSource ?? "cli" : undefined,
-                  updated: formatTimestamp(),
-                })
-              );
-              this.contacts.upsertFromDocument(
-                file.path,
-                await this.vaultBridge.read(file.path)
-              );
-              new Notice(
-                `已将 @${contact.handle} 换绑至 ${chosen.provider} (${chosen.externalId.slice(0, 10)}…)`
-              );
+            new ExternalThreadPickerModal(this.app, merged, (chosen) => {
+              this.runUiAsync(async () => {
+                if (this.relay.getActiveRunForFile(file.path)) {
+                  new Notice("当前会话正在运行中，请先停止后再换绑。");
+                  return;
+                }
+                let newCursor: string | undefined;
+                try {
+                  const adapter = this.getAdapter(chosen.provider);
+                  const latest = await adapter.fetchExternalTurns(chosen, undefined, 1);
+                  if (latest.length > 0) {
+                    newCursor = latest[latest.length - 1].id;
+                  }
+                } catch {
+                  // Clear stale cursor if new session cannot be probed yet
+                }
+                await this.vaultBridge.process(file.path, (doc) =>
+                  updateFrontmatter(doc, {
+                    provider: chosen.provider,
+                    thread_id: chosen.externalId,
+                    app_source: chosen.provider === "agy" ? chosen.appSource ?? "cli" : undefined,
+                    last_synced_turn: newCursor,
+                    envelope_hash: undefined,
+                    host: this.deviceConfig.hostName,
+                    host_id: this.deviceConfig.hostId,
+                    updated: formatTimestamp(),
+                  })
+                );
+                this.contacts.upsertFromDocument(
+                  file.path,
+                  await this.vaultBridge.read(file.path)
+                );
+                new Notice(
+                  `已将 @${contact.handle} 换绑至 ${chosen.provider} (${chosen.externalId.slice(0, 10)}…)`
+                );
+              });
             }).open();
-          })();
+          });
         }
         return true;
       },
@@ -1114,23 +1136,25 @@ export default class AgentPostPlugin extends Plugin {
       this.app,
       contacts,
       "选择要投递到的 @Agent 会话...",
-      async (contact) => {
-        const sameDocument = Boolean(sourcePath && sourcePath === contact.filePath);
-        const snippet = formatQuotedSelectionSnippet({
-          selection,
-          sourcePath,
-          turnHeading,
-          sameDocument,
+      (contact) => {
+        this.runUiAsync(async () => {
+          const sameDocument = Boolean(sourcePath && sourcePath === contact.filePath);
+          const snippet = formatQuotedSelectionSnippet({
+            selection,
+            sourcePath,
+            turnHeading,
+            sameDocument,
+          });
+          await this.vaultBridge.process(contact.filePath, (doc) =>
+            appendToDraftZone(doc, snippet, `@${contact.handle}`)
+          );
+          await this.openFile(contact.filePath);
+          window.setTimeout(() => {
+            this.scrollController.scrollActiveAgentDocToBottom(contact.filePath, false);
+            this.scrollController.focusLineBelowDraftContent(contact.filePath);
+          }, 120);
+          new Notice(`已引用到 @${contact.handle} 草稿区，补充问题后按 ⌘↵ 发送`);
         });
-        await this.vaultBridge.process(contact.filePath, (doc) =>
-          appendToDraftZone(doc, snippet, `@${contact.handle}`)
-        );
-        await this.openFile(contact.filePath);
-        window.setTimeout(() => {
-          this.scrollController.scrollActiveAgentDocToBottom(contact.filePath, false);
-          this.scrollController.focusLineBelowDraftContent(contact.filePath);
-        }, 120);
-        new Notice(`已引用到 @${contact.handle} 草稿区，补充问题后按 ⌘↵ 发送`);
       }
     ).open();
   }
@@ -1198,18 +1222,14 @@ export default class AgentPostPlugin extends Plugin {
       this.app,
       this.contacts.listAll(true),
       t("modal.switchTargetPlaceholder"),
-      async (contact) => {
-        await this.vaultBridge.process(filePath, (doc) => {
-          const lines = doc.split(/\r?\n/);
-          for (let i = lines.length - 1; i >= 0; i--) {
-            if (UNCHECKED_DRAFT_GATE_RE.test(lines[i])) {
-              lines[i] = `- [ ] 发送给 @${contact.handle}`;
-              return lines.join("\n");
-            }
-          }
-          return doc;
+      (contact) => {
+        this.runUiAsync(async () => {
+          if (!(await this.vaultBridge.exists(filePath))) return;
+          await this.vaultBridge.process(filePath, (doc) =>
+            switchDraftGateTarget(doc, contact.handle)
+          );
+          new Notice(t("notice.targetSwitched", { handle: contact.handle }));
         });
-        new Notice(t("notice.targetSwitched", { handle: contact.handle }));
       }
     ).open();
   }
@@ -1396,8 +1416,13 @@ export default class AgentPostPlugin extends Plugin {
 
   private handleVaultCreate(file: TAbstractFile): void {
     if (!(file instanceof TFile) || file.extension !== "md") return;
-    if (!this.internalCreates.has(file.path)) {
-      this.recentExternalCreates.set(file.path, Date.now());
+    const now = Date.now();
+    // Prune stale create timestamps so the map never grows unbounded over long sessions
+    for (const [p, ts] of this.recentExternalCreates.entries()) {
+      if (now - ts > 10_000) this.recentExternalCreates.delete(p);
+    }
+    if (!this.internalCreates.has(file.path) && this.isAgentHubActive()) {
+      this.recentExternalCreates.set(file.path, now);
     }
     void this.app.vault.read(file).then((content) => {
       this.contacts.upsertFromDocument(file.path, content);
@@ -1467,8 +1492,11 @@ export default class AgentPostPlugin extends Plugin {
     if (this.internalCreates.has(file.path)) return;
     if (this.activeStubModalPath === file.path) return;
     const createdAt = this.recentExternalCreates.get(file.path);
-    if (!createdAt || Date.now() - createdAt > 4000) return;
-    if (!this.isAgentHubOpen()) return;
+    if (!createdAt || Date.now() - createdAt > 4000) {
+      this.recentExternalCreates.delete(file.path);
+      return;
+    }
+    if (!this.isAgentHubActive()) return;
 
     if (isBasesEmptyStub(content)) {
       this.recentExternalCreates.delete(file.path);
@@ -1533,20 +1561,16 @@ export default class AgentPostPlugin extends Plugin {
     return inside;
   }
 
-  private isAgentHubOpen(): boolean {
+  private isAgentHubActive(): boolean {
     const active = this.app.workspace.getActiveFile();
-    if (active?.path === this.settings.basePath) return true;
-    let found = false;
-    this.app.workspace.iterateAllLeaves((leaf) => {
-      const state = leaf.getViewState();
-      if (
-        state.state &&
-        (state.state as Record<string, unknown>).file === this.settings.basePath
-      ) {
-        found = true;
-      }
+    return active?.path === this.settings.basePath;
+  }
+
+  private runUiAsync(action: () => Promise<void>): void {
+    void action().catch((err: unknown) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      new Notice(`Agent Post 操作失败：${msg}`);
     });
-    return found;
   }
 
   private clearDebounce(filePath: string): void {
@@ -1721,13 +1745,24 @@ export default class AgentPostPlugin extends Plugin {
 }
 
 /**
- * Detects an unconfigured stub note created by Obsidian Bases' built-in `+ New` button
- * (has `type: agent-thread` or `agent-room` injected from view filters, no provider/thread_id, empty body).
+ * Strictly detects an unconfigured stub note created by Obsidian Bases' built-in `+ New` button:
+ * frontmatter contains ONLY `type: agent-thread` or `type: agent-room` (no other business fields
+ * such as `participants`, `description`, `handle`, `provider`, `thread_id`, `tags`) and an empty body.
  */
-function isBasesEmptyStub(content: string): boolean {
+export function isBasesEmptyStub(content: string): boolean {
   const { hasFrontmatter, data, body } = splitFrontmatter(content);
   if (!hasFrontmatter) return false;
   if (data.type !== "agent-thread" && data.type !== "agent-room") return false;
-  if (data.provider || data.thread_id || data.handle) return false;
+  for (const [k, v] of Object.entries(data)) {
+    if (k === "type") continue;
+    if (
+      v !== undefined &&
+      v !== null &&
+      v !== "" &&
+      !(Array.isArray(v) && v.length === 0)
+    ) {
+      return false;
+    }
+  }
   return body.trim() === "";
 }

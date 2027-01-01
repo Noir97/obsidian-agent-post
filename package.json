@@ -1,6 +1,6 @@
 {
   "name": "obsidian-agent-post",
-  "version": "0.7.3",
+  "version": "0.7.4",
   "description": "Append-only Markdown threads, named @agent contacts, and checkbox-gated cross-agent messaging for Codex, Antigravity, Claude Code & WorkBuddy in Obsidian.",
   "main": "main.js",
   "scripts": {
@@ -25,7 +25,6 @@
     "@codemirror/state": "^6.4.1",
     "@codemirror/view": "^6.35.0",
     "@types/node": "^22.10.0",
-    "builtin-modules": "^4.0.0",
     "esbuild": "^0.24.2",
     "obsidian": "latest",
     "typescript": "^5.7.2",

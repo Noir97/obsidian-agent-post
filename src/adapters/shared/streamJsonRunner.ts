@@ -283,7 +283,7 @@ function executeSingleStreamTurn(opts: {
         if (typeof obj.uuid === "string") {
           turnId = `${opts.turnIdPrefix}${obj.uuid}`;
         }
-        const content = Array.isArray(msg?.content) ? msg!.content : [];
+        const content = msg && Array.isArray(msg.content) ? msg.content : [];
         for (const block of content) {
           if (!block || typeof block !== "object") continue;
           const b = block as Record<string, unknown>;

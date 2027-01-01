@@ -555,7 +555,7 @@ export function detectClaudeJsonlRunningState(
     if (type === "assistant") {
       const msg = obj.message as Record<string, unknown> | undefined;
       const stopReason = msg?.stop_reason;
-      const content = Array.isArray(msg?.content) ? msg!.content : [];
+      const content = msg && Array.isArray(msg.content) ? msg.content : [];
       const toolUse = content.find(
         (b) => b && typeof b === "object" && (b as Record<string, unknown>).type === "tool_use"
       ) as Record<string, unknown> | undefined;

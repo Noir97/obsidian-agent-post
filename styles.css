@@ -1,12 +1,20 @@
 /* Agent Post — Refined Obsidian-native micro-UI styles (No Chat Sidebar) */
 
+.ap-hidden {
+  display: none;
+}
+
 .ap-inline-bar-host {
   display: block;
   margin: 12px 0 8px 0;
 }
 
+.cm-editor .ap-inline-bar-host > .ap-inline-bar {
+  display: flex;
+}
+
 .ap-inline-bar-host > .ap-inline-bar {
-  display: flex !important;
+  display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 14px;
@@ -581,19 +589,19 @@
   color: var(--text-muted);
 }
 
-.is-mobile .ap-inline-bar {
+.is-mobile .ap-inline-bar-host > .ap-inline-bar {
   padding: 10px 12px;
   gap: 8px;
 }
 
 @media (max-width: 600px) {
-  .ap-inline-bar {
+  .ap-inline-bar-host > .ap-inline-bar {
     padding: 10px 12px;
     gap: 8px;
   }
 }
 
-.is-mobile .ap-inline-bar-idle {
+.is-mobile .ap-inline-bar-host > .ap-inline-bar.ap-inline-bar-idle {
   flex-direction: column;
   align-items: stretch;
   gap: 8px;

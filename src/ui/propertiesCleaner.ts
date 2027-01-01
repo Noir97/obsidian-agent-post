@@ -105,9 +105,10 @@ export class AgentPropertiesDecorator {
       };
 
       if (!btn) {
-        btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "ap-props-toggle-btn";
+        btn = heading.createEl("button", {
+          cls: "ap-props-toggle-btn",
+          attr: { type: "button" },
+        });
         btn.addEventListener("click", (e) => {
           e.preventDefault();
           e.stopPropagation();
@@ -116,7 +117,6 @@ export class AgentPropertiesDecorator {
             .querySelectorAll<HTMLButtonElement>(".ap-props-toggle-btn")
             .forEach((b) => updateLabel(b));
         });
-        heading.appendChild(btn);
       }
       updateLabel(btn);
     }

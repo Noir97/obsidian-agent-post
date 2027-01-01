@@ -21,6 +21,7 @@ import {
   appendErrorBeforeDraftZone,
   commitSteerTurnAndResetDraft,
   commitUserTurnAndResetDraft,
+  ensureTrailingDraftZone,
   formatTimestamp,
   markInlineLineAndEmbed,
 } from "../protocol/formatter";
@@ -222,8 +223,14 @@ export class RelayEngine implements RunQuery {
           : t("notice.steerStatusRedirect", { n: run.steers.length });
 
       if (commitDraft) {
-        await this.vault.process(filePath, (latest) =>
-          commitSteerTurnAndResetDraft({
+        await this.vault.process(filePath, (latest) => {
+          const liveDraft = findDraftZone(latest);
+          const shouldResetDraft = Boolean(
+            liveDraft &&
+              liveDraft.checked &&
+              liveDraft.draftText.trim() === text.trim()
+          );
+          return commitSteerTurnAndResetDraft({
             markdown: latest,
             turnSeq: run.turnSeq ?? 1,
             steerIndex: run.steers.length,
@@ -231,10 +238,11 @@ export class RelayEngine implements RunQuery {
             senderHandle: commitDraft.senderHandle ?? "@me",
             mode: res.mode,
             nextDefaultTarget: commitDraft.nextDefaultTarget,
+            replaceDraftZone: shouldResetDraft,
             receiptKey: commitDraft.receiptKey,
             timestamp: ts,
-          })
-        );
+          });
+        });
         this.hooks.onDocumentCommitted?.(filePath, "steer");
       }
 
@@ -811,24 +819,23 @@ export class RelayEngine implements RunQuery {
       }
 
       // Stamp inline/delegation source line & embed replies
+      const isCrossAgentInThread =
+        isSourceThread &&
+        Boolean(sourceOwnerHandle) &&
+        !trigger.targets.some(
+          (tgt) => tgt.toLowerCase() === sourceOwnerHandle!.toLowerCase()
+        );
+      const isCrossAgentThreadDraft =
+        trigger.kind === "draft-gate" && isCrossAgentInThread;
       if (
         trigger.kind !== "draft-gate" ||
         (!isSourceThread && !isSourceRoom) ||
-        (isSourceThread &&
-          sourceOwnerHandle &&
-          !trigger.targets.some(
-            (tgt) => tgt.toLowerCase() === sourceOwnerHandle.toLowerCase()
-          ))
+        isCrossAgentInThread
       ) {
         if (embedsToInsert.length > 0) {
-          const relayBackHandle =
-            isSourceThread &&
-            sourceOwnerHandle &&
-            !trigger.targets.some(
-              (tgt) => tgt.toLowerCase() === sourceOwnerHandle.toLowerCase()
-            )
-              ? sourceOwnerHandle
-              : undefined;
+          const relayBackHandle = isCrossAgentInThread
+            ? sourceOwnerHandle
+            : undefined;
 
           await this.vault.process(sourcePath, (latest) => {
             const idx = locateLineIndex(latest, trigger.lineIndex, trigger.rawLine);
@@ -840,6 +847,9 @@ export class RelayEngine implements RunQuery {
               embedsToInsert.join("\n\n"),
               relayBackHandle
             );
+            if (isCrossAgentThreadDraft && sourceOwnerHandle) {
+              next = ensureTrailingDraftZone(next, `@${sourceOwnerHandle}`);
+            }
             if (isSourceThread || isSourceRoom) {
               next = updateFrontmatter(next, {
                 status: anyWaitingApproval ? "waiting" : "idle",
@@ -853,21 +863,35 @@ export class RelayEngine implements RunQuery {
             const idx = locateLineIndex(latest, trigger.lineIndex, trigger.rawLine);
             if (idx === -1) return latest;
             const lines = latest.split(/\r?\n/);
-            lines[idx] = `${lines[idx]} %% ap:done=${trigger.receiptKey} %%`;
-            return lines.join("\n");
+            const clean = lines[idx].replace(/\s*%%\s*ap:running=[^%]+%%/g, "");
+            lines[idx] = clean.includes(`ap:done=${trigger.receiptKey}`)
+              ? clean
+              : `${clean} %% ap:done=${trigger.receiptKey} %%`;
+            let next = lines.join("\n");
+            if (isCrossAgentThreadDraft && sourceOwnerHandle) {
+              next = ensureTrailingDraftZone(next, `@${sourceOwnerHandle}`);
+            }
+            if (isSourceThread || isSourceRoom) {
+              next = updateFrontmatter(next, {
+                status: anyWaitingApproval ? "waiting" : "idle",
+                updated: formatTimestamp(),
+              });
+            }
+            return next;
           });
         }
       }
 
       if (lastError) {
-        await this.receipts.markError(trigger.receiptKey, lastError);
+        const errMsg = lastError;
+        await this.receipts.markError(trigger.receiptKey, errMsg);
         receiptSettled = true;
         await this.vault.process(sourcePath, (latest) => {
           let next = latest;
           if (committedTurnSeq !== undefined) {
             next = appendErrorBeforeDraftZone(
               latest,
-              lastError!,
+              errMsg,
               defaultNextTarget
             );
           } else {
@@ -878,7 +902,7 @@ export class RelayEngine implements RunQuery {
                     latest,
                     idx,
                     trigger.receiptKey,
-                    lastError!,
+                    errMsg,
                     trigger.kind === "draft-gate"
                   )
                 : latest;
@@ -904,30 +928,58 @@ export class RelayEngine implements RunQuery {
       await this.receipts.markDone(trigger.receiptKey);
       receiptSettled = true;
 
-      // Execute bounded automatic cross-agent relays if explicitly enabled
+      // Execute bounded automatic cross-agent relays if globally enabled.
+      // Atomically claim the delegation line with `%% ap:running=<key> %%` while flipping `[ ] -> [x]`
+      // so concurrent debounced vault scans never double-dispatch it as a separate `inline-checkbox`.
       for (const autoRelay of autoRelaysToFollow) {
-        const latestContent = await this.vault.read(sourcePath);
-        const relayLines = latestContent.split(/\r?\n/);
-        const lineIdx = relayLines.findIndex(
-          (ln) =>
-            ln.includes(`@${autoRelay.target}`) &&
-            ln.includes(
-              autoRelay.prompt.slice(0, Math.min(20, autoRelay.prompt.length))
-            ) &&
-            /^\s*[-*]\s+\[ \]/.test(ln)
+        const relayReceiptKey = hashReceipt(
+          "auto-relay",
+          sourcePath,
+          autoRelay.fromHandle,
+          autoRelay.target,
+          autoRelay.hop,
+          autoRelay.prompt
         );
-        if (lineIdx !== -1) {
-          await this.vault.process(sourcePath, (doc) => {
-            const ls = doc.split(/\r?\n/);
-            ls[lineIdx] = ls[lineIdx].replace(/\[ \]/, "[x]");
-            return ls.join("\n");
-          });
-        }
+        if (this.receipts.hasProcessedOrRunning(relayReceiptKey)) continue;
+
+        let claimedIdx = -1;
+        let claimedLine = "";
+        let alreadyClaimedInDoc = false;
+        let latestContent = "";
+        await this.vault.process(sourcePath, (doc) => {
+          latestContent = doc;
+          const ls = doc.split(/\r?\n/);
+          const prefix = autoRelay.prompt.slice(
+            0,
+            Math.min(20, autoRelay.prompt.length)
+          );
+          const idx = ls.findIndex(
+            (ln) =>
+              ln.includes(`@${autoRelay.target}`) &&
+              ln.includes(prefix) &&
+              /^\s*[-*]\s+\[ \]/.test(ln)
+          );
+          if (idx === -1) return doc;
+          if (/%%\s*ap:(?:done|sent|running|error)=/.test(ls[idx])) {
+            alreadyClaimedInDoc = true;
+            return doc;
+          }
+          claimedIdx = idx;
+          claimedLine = `${ls[idx].replace(/\[ \]/, "[x]")} %% ap:running=${relayReceiptKey} %%`;
+          ls[idx] = claimedLine;
+          latestContent = ls.join("\n");
+          return latestContent;
+        });
+
+        if (alreadyClaimedInDoc) continue;
+
         const nextTrigger: ParsedTrigger = {
           kind: "auto-relay",
-          lineIndex: lineIdx !== -1 ? lineIdx : relayLines.length - 1,
-          rawLine:
-            lineIdx !== -1 ? relayLines[lineIdx].replace(/\[ \]/, "[x]") : "",
+          lineIndex:
+            claimedIdx !== -1
+              ? claimedIdx
+              : latestContent.split(/\r?\n/).length - 1,
+          rawLine: claimedLine,
           targets: [autoRelay.target],
           prompt: autoRelay.prompt,
           destination: autoRelay.destination,
@@ -935,14 +987,7 @@ export class RelayEngine implements RunQuery {
           currentHeading: `Relay Hop ${autoRelay.hop}`,
           senderHandle: autoRelay.fromHandle,
           hop: autoRelay.hop,
-          receiptKey: hashReceipt(
-            "auto-relay",
-            sourcePath,
-            autoRelay.fromHandle,
-            autoRelay.target,
-            autoRelay.hop,
-            autoRelay.prompt
-          ),
+          receiptKey: relayReceiptKey,
         };
         await this.dispatchTrigger(sourcePath, nextTrigger);
       }

@@ -529,12 +529,7 @@ export function detectObsidianLocale(): UiLocale {
       if (momentLocale && momentLocale.trim()) {
         return toUiLocale(momentLocale);
       }
-      // 3. Fallback to explicit localStorage override
-      const obsLang = window.localStorage?.getItem("language");
-      if (obsLang && obsLang.trim()) {
-        return toUiLocale(obsLang);
-      }
-      // 4. Last resort: browser/WebView navigator language
+      // 3. Last resort: browser/WebView navigator language
       const navLang = window.navigator?.language;
       if (navLang && navLang.trim()) {
         return toUiLocale(navLang);

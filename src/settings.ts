@@ -13,11 +13,10 @@ export class AgentPostSettingTab extends PluginSettingTab {
     const { containerEl } = this;
     containerEl.empty();
 
-    containerEl.createEl("h2", { text: t("settings.title") });
-    containerEl.createEl("p", {
-      text: t("settings.subtitle"),
-      cls: "setting-item-description",
-    });
+    new Setting(containerEl)
+      .setName(t("settings.title"))
+      .setDesc(t("settings.subtitle"))
+      .setHeading();
 
     new Setting(containerEl)
       .setName(t("settings.langName"))
@@ -52,7 +51,7 @@ export class AgentPostSettingTab extends PluginSettingTab {
     } else {
       // Runtime diagnostics block (Desktop only)
       const diagBox = containerEl.createDiv({ cls: "ap-diag-box" });
-      diagBox.createEl("div", {
+      diagBox.createDiv({
         text: t("settings.diagIntro"),
         cls: "ap-diag-text",
       });
@@ -89,7 +88,7 @@ export class AgentPostSettingTab extends PluginSettingTab {
         );
     }
 
-    containerEl.createEl("h3", { text: t("settings.sectionDevice") });
+    new Setting(containerEl).setName(t("settings.sectionDevice")).setHeading();
 
     if (!isMobile) {
       new Setting(containerEl)
@@ -147,7 +146,7 @@ export class AgentPostSettingTab extends PluginSettingTab {
         });
     }
 
-    containerEl.createEl("h3", { text: t("settings.sectionWorkspace") });
+    new Setting(containerEl).setName(t("settings.sectionWorkspace")).setHeading();
 
     new Setting(containerEl)
       .setName(t("settings.pauseName"))
@@ -265,7 +264,7 @@ export class AgentPostSettingTab extends PluginSettingTab {
         })
       );
 
-    containerEl.createEl("h3", { text: t("settings.sectionProviders") });
+    new Setting(containerEl).setName(t("settings.sectionProviders")).setHeading();
 
     new Setting(containerEl)
       .setName(t("settings.defaultProvider"))
@@ -394,7 +393,7 @@ export class AgentPostSettingTab extends PluginSettingTab {
           })
       );
 
-    containerEl.createEl("h3", { text: t("settings.sectionSync") });
+    new Setting(containerEl).setName(t("settings.sectionSync")).setHeading();
 
     new Setting(containerEl)
       .setName(t("settings.hydrateLinksName"))

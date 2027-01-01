@@ -24,13 +24,14 @@ import {
   appendExternalTurns,
   renderNewRoomDocument,
   renderNewThreadDocument,
+  switchDraftGateTarget,
 } from "../src/protocol/formatter";
 import {
   buildAgentEnvelope,
   computeEnvelopeBootstrapHash,
 } from "../src/protocol/envelope";
 import { splitFrontmatter, updateFrontmatter } from "../src/protocol/frontmatter";
-import { scanTriggers } from "../src/protocol/markdown";
+import { findDraftZone, scanTriggers } from "../src/protocol/markdown";
 import {
   readJsonlTailLines,
   sliceExternalTurns,
@@ -689,5 +690,251 @@ describe("Architecture Invariants (P0 & P1 Astra Audit)", () => {
       roomParticipants: ["ProdWatch"],
     });
     expect(roomEnv).not.toContain("UnrelatedAgent");
+  });
+
+  it("v0.7.4 P0-1: auto-relay claims delegation line atomically so concurrent rescan never double-executes target Agent", async () => {
+    const vault = new FaultInjectableVault();
+    const fpA = "Agent Post/Threads/Alpha.md";
+    const fpB = "Agent Post/Threads/Beta.md";
+    await vault.create(
+      fpA,
+      renderNewThreadDocument({
+        handle: "Alpha",
+        provider: "codex",
+        threadId: "thr_a",
+      })
+        .replace("## @me\n\n\n", "## @me\n\n请转给 Beta 审查\n\n")
+        .replace("- [ ] 发送给 @Alpha", "- [x] 发送给 @Alpha")
+    );
+    await vault.create(
+      fpB,
+      renderNewThreadDocument({
+        handle: "Beta",
+        provider: "codex",
+        threadId: "thr_b",
+      })
+    );
+
+    const contacts = new ContactsRegistry();
+    await contacts.rebuildFromVault(vault);
+
+    let betaCalls = 0;
+    let releaseBeta!: () => void;
+    let betaStarted!: () => void;
+    const betaStartedPromise = new Promise<void>((r) => {
+      betaStarted = r;
+    });
+
+    const codex: AgentAdapter = {
+      id: "codex",
+      detectRuntime: async () => ({ provider: "codex", available: true }),
+      listExternalThreads: async () => [],
+      fetchExternalTurns: async () => [],
+      sendTurn: async (req) => {
+        if (req.threadId === "thr_a") {
+          return {
+            threadId: "thr_a",
+            replyText: "我先看完，交给 Beta：\n\n- [ ] @Beta 帮忙检查并发一致性",
+            durationMs: 50,
+            toolsUsed: [],
+          };
+        }
+        betaCalls++;
+        betaStarted();
+        await new Promise<void>((r) => {
+          releaseBeta = r;
+        });
+        return {
+          threadId: "thr_b",
+          replyText: "Beta 已检查完成，无问题。",
+          durationMs: 80,
+          toolsUsed: [],
+        };
+      },
+    };
+
+    const relay = new RelayEngine(
+      vault,
+      contacts,
+      new ReceiptStore(),
+      { codex },
+      () => ({ ...DEFAULT_SETTINGS, autoRelayEnabled: true })
+    );
+
+    const runPromise = relay.processFile(fpA);
+    await betaStartedPromise;
+
+    // Simulate Obsidian's debounced vault.on("modify") rescanning fpA while Beta is still running!
+    const concurrentDispatched = await relay.processFile(fpA);
+    expect(concurrentDispatched).toBe(0);
+
+    releaseBeta();
+    await runPromise;
+
+    expect(betaCalls).toBe(1);
+    const finalA = await vault.read(fpA);
+    expect(finalA).not.toContain("ap:running=");
+    expect(finalA).toContain("ap:done=");
+  });
+
+  it("v0.7.4 P0-2: mid-turn steering preserves a newer draft edited while controller.steer() is awaiting", async () => {
+    const vault = new FaultInjectableVault();
+    const fp = "Agent Post/Threads/Coder.md";
+    await vault.create(
+      fp,
+      renderNewThreadDocument({
+        handle: "Coder",
+        provider: "codex",
+        threadId: "thr_c",
+      })
+        .replace("## @me\n\n\n", "## @me\n\n开始长任务\n\n")
+        .replace("- [ ] 发送给 @Coder", "- [x] 发送给 @Coder")
+    );
+
+    const contacts = new ContactsRegistry();
+    await contacts.rebuildFromVault(vault);
+
+    let finishTurn!: () => void;
+    let steerReady!: () => void;
+    const steerReadyPromise = new Promise<void>((r) => {
+      steerReady = r;
+    });
+    let releaseSteer!: () => void;
+    let steerInvoked!: () => void;
+    const steerInvokedPromise = new Promise<void>((r) => {
+      steerInvoked = r;
+    });
+
+    const codex: AgentAdapter = {
+      id: "codex",
+      detectRuntime: async () => ({ provider: "codex", available: true }),
+      listExternalThreads: async () => [],
+      fetchExternalTurns: async () => [],
+      sendTurn: async (req) => {
+        req.onSteerReady?.({
+          mode: "native",
+          steer: async () => {
+            steerInvoked();
+            await new Promise<void>((r) => {
+              releaseSteer = r;
+            });
+            return { mode: "native", accepted: true };
+          },
+        });
+        steerReady();
+        await new Promise<void>((r) => {
+          finishTurn = r;
+        });
+        return {
+          threadId: "thr_c",
+          replyText: "长任务完成。",
+          durationMs: 120,
+          toolsUsed: [],
+        };
+      },
+    };
+
+    const relay = new RelayEngine(
+      vault,
+      contacts,
+      new ReceiptStore(),
+      { codex },
+      () => DEFAULT_SETTINGS
+    );
+
+    const mainRun = relay.processFile(fp);
+    await steerReadyPromise;
+
+    // User submits steer A
+    await vault.process(fp, (doc) =>
+      doc
+        .replace("## @me\n\n\n", "## @me\n\n纠偏内容 A\n\n")
+        .replace("- [ ] 发送给 @Coder", "- [x] 发送给 @Coder")
+    );
+    const steerRun = relay.processFile(fp);
+    await steerInvokedPromise;
+
+    // While steer A is awaiting, user unchecks and replaces the draft with new draft B!
+    await vault.process(fp, (doc) =>
+      doc
+        .replace("纠偏内容 A", "新草稿内容 B")
+        .replace("- [x] 发送给 @Coder", "- [ ] 发送给 @Coder")
+    );
+
+    releaseSteer();
+    await steerRun;
+
+    const afterSteer = await vault.read(fp);
+    expect(afterSteer).toContain("纠偏内容 A");
+    const liveDraft = findDraftZone(afterSteer);
+    expect(liveDraft).not.toBeNull();
+    expect(liveDraft?.checked).toBe(false);
+    expect(liveDraft?.draftText).toBe("新草稿内容 B");
+
+    finishTurn();
+    await mainRun;
+  });
+
+  it("v0.7.4: switchDraftGateTarget preserves destination suffix and cross-agent thread draft restores bottom draft zone", async () => {
+    const vault = new FaultInjectableVault();
+    const fpA = "Agent Post/Threads/Alpha.md";
+    const fpB = "Agent Post/Threads/Beta.md";
+    const docA = renderNewThreadDocument({
+      handle: "Alpha",
+      provider: "codex",
+      threadId: "thr_a",
+    }).replace(
+      "- [ ] 发送给 @Alpha",
+      "- [ ] 发送给 @Alpha -> [[Notes/Summary#Result]]"
+    );
+
+    const switched = switchDraftGateTarget(docA, "Beta");
+    expect(switched).toContain("- [ ] 发送给 @Beta -> [[Notes/Summary#Result]]");
+
+    // Cross-agent bottom draft send (without destination redirect) restores a fresh bottom draft zone
+    const crossDocA = renderNewThreadDocument({
+      handle: "Alpha",
+      provider: "codex",
+      threadId: "thr_a",
+    })
+      .replace("## @me\n\n\n", "## @me\n\n请 Beta 帮我看看\n\n")
+      .replace("- [ ] 发送给 @Alpha", "- [x] 发送给 @Beta");
+
+    await vault.create(fpA, crossDocA);
+    await vault.create(
+      fpB,
+      renderNewThreadDocument({
+        handle: "Beta",
+        provider: "codex",
+        threadId: "thr_b",
+      })
+    );
+    const contacts = new ContactsRegistry();
+    await contacts.rebuildFromVault(vault);
+    const codex: AgentAdapter = {
+      id: "codex",
+      detectRuntime: async () => ({ provider: "codex", available: true }),
+      listExternalThreads: async () => [],
+      fetchExternalTurns: async () => [],
+      sendTurn: async () => ({
+        threadId: "thr_b",
+        replyText: "Beta 回复完成",
+        durationMs: 20,
+        toolsUsed: [],
+      }),
+    };
+    const relay = new RelayEngine(
+      vault,
+      contacts,
+      new ReceiptStore(),
+      { codex },
+      () => DEFAULT_SETTINGS
+    );
+    expect(await relay.processFile(fpA)).toBe(1);
+    const updatedA = await vault.read(fpA);
+    const bottomDraft = findDraftZone(updatedA);
+    expect(bottomDraft).not.toBeNull();
+    expect(bottomDraft?.checked).toBe(false);
+    expect(bottomDraft?.targets).toEqual(["Alpha"]);
   });
 });

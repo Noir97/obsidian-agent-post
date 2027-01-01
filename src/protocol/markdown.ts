@@ -43,8 +43,8 @@ const CHECKED_RELAY_BACK_RE = new RegExp(
   "iu"
 );
 
-const DEST_SUFFIX_RE = /\s*(?:->|→)\s*\[\[([^\[\]|]+)\]\]\s*$/;
-const WIKILINK_RE = /(!?)\[\[([^\[\]]+)\]\]/g;
+const DEST_SUFFIX_RE = /\s*(?:->|→)\s*\[\[([^[\]|]+)\]\]\s*$/;
+const WIKILINK_RE = /(!?)\[\[([^[\]]+)\]\]/g;
 const DRAFT_HEADING_RE = /^##\s+(?:@me|User|我)\s*$/i;
 const PROCESSED_MARKER_RE = /%%\s*ap:(?:done|sent|running|error)=/;
 const TURN_META_RE = /%%\s*ap:turn=([^\s|]+)(?:\s*\|\s*(.+?))?\s*%%/;
@@ -53,7 +53,7 @@ const FROM_META_RE = /\bfrom=@([^|%]+?)(?=\s*\||\s*%%|$)/u;
 
 const VALID_HANDLE_RE = new RegExp(`^${HANDLE_WITH_SPACES}$`, "u");
 const SINGLE_TOKEN_AT_RE = new RegExp(`^@(${HANDLE_TOKEN})`, "u");
-const MENTION_BOUNDARY_RE = /^$|^[ \t：:　@,.，。!?！？)\]}」】]/;
+const MENTION_BOUNDARY_RE = /^$|^[ \t：:\u3000@,.，。!?！？)\]}」】]/;
 
 export function normalizeHandle(raw: string): string {
   return raw.trim().replace(/^@+/, "").replace(/[ \t]+/g, " ");
@@ -164,7 +164,7 @@ function parseMentionAndPrompt(
 ): { targets: string[]; prompt: string; destination?: string } | null {
   const parsed = parseLeadingMentions(raw, knownHandles);
   if (!parsed) return null;
-  const sepMatch = /^[ \t：:　]+(.+?)\s*$/.exec(parsed.remainder);
+  const sepMatch = /^[ \t：:\u3000]+(.+?)\s*$/.exec(parsed.remainder);
   if (!sepMatch) return null;
   const targets = filterKnownHandles(parsed.targets, knownHandles);
   if (targets.length === 0) return null;

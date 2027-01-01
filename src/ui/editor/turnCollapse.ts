@@ -139,21 +139,16 @@ class TurnHistoryFoldWidget extends WidgetType {
   }
 
   toDOM(view: EditorView): HTMLElement {
-    const host = document.createElement("div");
-    host.className = "ap-history-fold-host";
+    const host = createDiv({ cls: "ap-history-fold-host" });
+    const bar = host.createDiv({
+      cls:
+        this.mode === "collapsed"
+          ? "ap-history-fold-bar"
+          : "ap-history-fold-bar ap-history-fold-bar-expanded",
+    });
 
-    const bar = document.createElement("div");
-    bar.className =
-      this.mode === "collapsed"
-        ? "ap-history-fold-bar"
-        : "ap-history-fold-bar ap-history-fold-bar-expanded";
-    host.appendChild(bar);
-
-    const summary = document.createElement("span");
-    summary.className = "ap-history-fold-summary";
-
-    const actions = document.createElement("div");
-    actions.className = "ap-history-fold-actions";
+    const summary = bar.createSpan({ cls: "ap-history-fold-summary" });
+    const actions = bar.createDiv({ cls: "ap-history-fold-actions" });
 
     if (this.mode === "collapsed") {
       summary.textContent = `▸ ${t("history.collapsedSummary", {
@@ -171,40 +166,38 @@ class TurnHistoryFoldWidget extends WidgetType {
       });
 
       if (this.hiddenCount > 10) {
-        const moreBtn = document.createElement("button");
-        moreBtn.type = "button";
-        moreBtn.className = "ap-history-fold-btn";
-        moreBtn.textContent = t("history.expandMore", { n: 10 });
+        const moreBtn = actions.createEl("button", {
+          cls: "ap-history-fold-btn",
+          text: t("history.expandMore", { n: 10 }),
+          attr: { type: "button" },
+        });
         bindButtonTap(moreBtn, () => {
           view.dispatch({ effects: expandMoreTurnsEffect.of(10) });
         });
-        actions.appendChild(moreBtn);
       }
 
-      const allBtn = document.createElement("button");
-      allBtn.type = "button";
-      allBtn.className = "ap-history-fold-btn";
-      allBtn.textContent = t("history.expandAll");
+      const allBtn = actions.createEl("button", {
+        cls: "ap-history-fold-btn",
+        text: t("history.expandAll"),
+        attr: { type: "button" },
+      });
       bindButtonTap(allBtn, () => {
         view.dispatch({ effects: toggleAllTurnsEffect.of(true) });
       });
-      actions.appendChild(allBtn);
     } else {
       summary.textContent = `▾ ${t("history.expandedSummary", {
         n: this.totalCount,
       })}`;
-      const collapseBtn = document.createElement("button");
-      collapseBtn.type = "button";
-      collapseBtn.className = "ap-history-fold-btn";
-      collapseBtn.textContent = t("history.collapseOlder");
+      const collapseBtn = actions.createEl("button", {
+        cls: "ap-history-fold-btn",
+        text: t("history.collapseOlder"),
+        attr: { type: "button" },
+      });
       bindButtonTap(collapseBtn, () => {
         view.dispatch({ effects: toggleAllTurnsEffect.of(false) });
       });
-      actions.appendChild(collapseBtn);
     }
 
-    bar.appendChild(summary);
-    bar.appendChild(actions);
     return host;
   }
 

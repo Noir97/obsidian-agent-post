@@ -628,13 +628,16 @@ export class BatchImportThreadsModal extends Modal {
       cls: "mod-cta",
     });
     this.submitBtn.type = "button";
-    this.submitBtn.addEventListener("click", async () => {
+    this.submitBtn.addEventListener("click", () => {
       const chosen = this.collectValidSelections();
       if (!chosen) return;
       this.submitBtn.disabled = true;
       this.submitBtn.setText(`正在导入 ${chosen.length} 条...`);
       this.close();
-      await this.onImport(chosen, this.syncMode);
+      void this.onImport(chosen, this.syncMode).catch((err: unknown) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        new Notice(`批量导入失败：${msg}`);
+      });
     });
 
     this.renderList();

@@ -31,11 +31,10 @@ export type HostOwnershipDecision =
 function randomHex4Bytes(): string {
   const bytes = new Uint8Array(4);
   if (
-    typeof globalThis !== "undefined" &&
-    globalThis.crypto &&
-    typeof globalThis.crypto.getRandomValues === "function"
+    typeof crypto !== "undefined" &&
+    typeof crypto.getRandomValues === "function"
   ) {
-    globalThis.crypto.getRandomValues(bytes);
+    crypto.getRandomValues(bytes);
   } else {
     for (let i = 0; i < 4; i++) {
       bytes[i] = Math.floor(Math.random() * 256);

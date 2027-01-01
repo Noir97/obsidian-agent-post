@@ -63,11 +63,8 @@ class DraftActionBarWidget extends WidgetType {
   }
 
   toDOM(): HTMLElement {
-    const host = document.createElement("div");
-    host.className = "ap-inline-bar-host";
-
-    const wrap = document.createElement("div");
-    host.appendChild(wrap);
+    const host = createDiv({ cls: "ap-inline-bar-host" });
+    const wrap = host.createDiv();
 
     if (this.isRunning) {
       this.renderRunningBar(host, wrap);
@@ -103,57 +100,34 @@ class DraftActionBarWidget extends WidgetType {
   private renderRunningBar(host: HTMLElement, wrap: HTMLElement): void {
     wrap.className = "ap-inline-bar ap-inline-bar-running";
 
-    const statusRow = document.createElement("div");
-    statusRow.className = "ap-bar-status-row";
+    const statusRow = wrap.createDiv({ cls: "ap-bar-status-row" });
+    statusRow.createSpan({ cls: "ap-bar-spinner" });
+    const status = statusRow.createSpan({ cls: "ap-inline-status" });
 
-    const spinner = document.createElement("span");
-    spinner.className = "ap-bar-spinner";
-    statusRow.appendChild(spinner);
+    const metaGroup = statusRow.createDiv({ cls: "ap-bar-meta" });
+    const elapsed = metaGroup.createSpan({ cls: "ap-bar-elapsed" });
+    const modePill = metaGroup.createSpan({ cls: "ap-steer-mode-pill" });
 
-    const status = document.createElement("span");
-    status.className = "ap-inline-status";
-    statusRow.appendChild(status);
+    const actionRow = wrap.createDiv({ cls: "ap-bar-action-row" });
+    actionRow.createSpan({
+      cls: "ap-inline-hint",
+      text: t("bar.hintRunning"),
+    });
 
-    const metaGroup = document.createElement("div");
-    metaGroup.className = "ap-bar-meta";
+    const btnGroup = actionRow.createDiv({ cls: "ap-bar-actions" });
 
-    const elapsed = document.createElement("span");
-    elapsed.className = "ap-bar-elapsed";
-    metaGroup.appendChild(elapsed);
+    const stopBtn = btnGroup.createEl("button", {
+      cls: "ap-inline-btn ap-inline-btn-danger",
+      text: t("bar.stop"),
+      attr: { type: "button" },
+    });
 
-    const modePill = document.createElement("span");
-    modePill.className = "ap-steer-mode-pill";
-    metaGroup.appendChild(modePill);
-
-    statusRow.appendChild(metaGroup);
-    wrap.appendChild(statusRow);
-
-    const actionRow = document.createElement("div");
-    actionRow.className = "ap-bar-action-row";
-
-    const hint = document.createElement("span");
-    hint.className = "ap-inline-hint";
-    hint.textContent = t("bar.hintRunning");
-    actionRow.appendChild(hint);
-
-    const btnGroup = document.createElement("div");
-    btnGroup.className = "ap-bar-actions";
-
-    const stopBtn = document.createElement("button");
-    stopBtn.className = "ap-inline-btn ap-inline-btn-danger";
-    stopBtn.textContent = t("bar.stop");
-    stopBtn.type = "button";
-    btnGroup.appendChild(stopBtn);
-
-    const steerBtn = document.createElement("button");
-    steerBtn.className = "ap-inline-btn ap-inline-btn-primary mod-cta";
-    steerBtn.textContent = t("bar.steer");
-    steerBtn.type = "button";
+    const steerBtn = btnGroup.createEl("button", {
+      cls: "ap-inline-btn ap-inline-btn-primary mod-cta",
+      text: t("bar.steer"),
+      attr: { type: "button" },
+    });
     bindButtonTap(steerBtn, () => this.callbacks.onTriggerSend(this.filePath));
-    btnGroup.appendChild(steerBtn);
-
-    actionRow.appendChild(btnGroup);
-    wrap.appendChild(actionRow);
 
     const syncLiveState = () => {
       const cur = this.callbacks.getActiveRun(this.filePath);
@@ -167,7 +141,7 @@ class DraftActionBarWidget extends WidgetType {
       elapsed.textContent = formatElapsed(elapsedSec);
 
       if (cur.steerController) {
-        modePill.style.display = "";
+        modePill.toggleClass("ap-hidden", false);
         const isNative = cur.steerController.mode === "native";
         modePill.textContent = isNative
           ? t("bar.steerNative")
@@ -177,7 +151,7 @@ class DraftActionBarWidget extends WidgetType {
           isNative ? t("bar.steerNativeAria") : t("bar.steerRedirectAria")
         );
       } else {
-        modePill.style.display = "none";
+        modePill.toggleClass("ap-hidden", true);
       }
     };
 
@@ -223,16 +197,9 @@ class DraftActionBarWidget extends WidgetType {
   private renderExternalRunningBar(host: HTMLElement, wrap: HTMLElement): void {
     wrap.className = "ap-inline-bar ap-inline-bar-external";
 
-    const left = document.createElement("div");
-    left.className = "ap-bar-status-row";
-
-    const spinner = document.createElement("span");
-    spinner.className = "ap-bar-spinner";
-    left.appendChild(spinner);
-
-    const status = document.createElement("span");
-    status.className = "ap-inline-status";
-    left.appendChild(status);
+    const left = wrap.createDiv({ cls: "ap-bar-status-row" });
+    left.createSpan({ cls: "ap-bar-spinner" });
+    const status = left.createSpan({ cls: "ap-inline-status" });
 
     const renderExtStatus = () => {
       const cur = this.callbacks.getExternalRun?.(this.filePath);
@@ -240,7 +207,6 @@ class DraftActionBarWidget extends WidgetType {
       status.textContent = t("bar.externalSuffix", { text: cur.statusText });
     };
     renderExtStatus();
-    wrap.appendChild(left);
 
     if (this.callbacks.subscribeActiveRuns) {
       let unsubscribe: (() => void) | undefined;
@@ -258,106 +224,91 @@ class DraftActionBarWidget extends WidgetType {
       this.cleanupFns.set(host, teardown);
     }
 
-    const sendBtn = document.createElement("button");
-    sendBtn.className = "ap-inline-btn";
-    sendBtn.textContent = t("bar.forceSend");
-    sendBtn.type = "button";
+    const sendBtn = wrap.createEl("button", {
+      cls: "ap-inline-btn",
+      text: t("bar.forceSend"),
+      attr: { type: "button" },
+    });
     bindButtonTap(sendBtn, () => this.callbacks.onTriggerSend(this.filePath));
-    wrap.appendChild(sendBtn);
   }
 
   private renderRemoteRunningBar(wrap: HTMLElement): void {
     wrap.className =
       "ap-inline-bar ap-inline-bar-running ap-inline-bar-remote-running";
 
-    const statusRow = document.createElement("div");
-    statusRow.className = "ap-bar-status-row";
-
-    const spinner = document.createElement("span");
-    spinner.className = "ap-bar-spinner";
-    statusRow.appendChild(spinner);
-
-    const status = document.createElement("span");
-    status.className = "ap-inline-status";
-    status.textContent = t("bar.hintRemoteRunning", {
-      host: this.remoteRunningOwner ?? "",
+    const statusRow = wrap.createDiv({ cls: "ap-bar-status-row" });
+    statusRow.createSpan({ cls: "ap-bar-spinner" });
+    statusRow.createSpan({
+      cls: "ap-inline-status",
+      text: t("bar.hintRemoteRunning", {
+        host: this.remoteRunningOwner ?? "",
+      }),
     });
-    statusRow.appendChild(status);
-    wrap.appendChild(statusRow);
 
-    const actionRow = document.createElement("div");
-    actionRow.className = "ap-bar-action-row";
+    const actionRow = wrap.createDiv({ cls: "ap-bar-action-row" });
+    const btnGroup = actionRow.createDiv({ cls: "ap-bar-actions" });
 
-    const btnGroup = document.createElement("div");
-    btnGroup.className = "ap-bar-actions";
-
-    const steerBtn = document.createElement("button");
-    steerBtn.className = "ap-inline-btn ap-inline-btn-primary mod-cta";
-    steerBtn.textContent = this.isMobile
-      ? t("bar.steerRemoteMobile", { host: this.remoteRunningOwner ?? "" })
-      : t("bar.steerRemote", { host: this.remoteRunningOwner ?? "" });
-    steerBtn.type = "button";
+    const steerBtn = btnGroup.createEl("button", {
+      cls: "ap-inline-btn ap-inline-btn-primary mod-cta",
+      text: this.isMobile
+        ? t("bar.steerRemoteMobile", { host: this.remoteRunningOwner ?? "" })
+        : t("bar.steerRemote", { host: this.remoteRunningOwner ?? "" }),
+      attr: { type: "button" },
+    });
     bindButtonTap(steerBtn, () => this.callbacks.onTriggerSend(this.filePath));
-    btnGroup.appendChild(steerBtn);
 
-    const switchBtn = document.createElement("button");
-    switchBtn.className = "ap-inline-btn";
-    switchBtn.textContent = this.isRoom ? t("bar.onlyOne") : t("bar.switchAgent");
-    switchBtn.type = "button";
+    const switchBtn = btnGroup.createEl("button", {
+      cls: "ap-inline-btn",
+      text: this.isRoom ? t("bar.onlyOne") : t("bar.switchAgent"),
+      attr: { type: "button" },
+    });
     bindButtonTap(switchBtn, () => this.callbacks.onSwitchTarget(this.filePath));
-    btnGroup.appendChild(switchBtn);
-
-    actionRow.appendChild(btnGroup);
-    wrap.appendChild(actionRow);
   }
 
   private renderIdleBar(wrap: HTMLElement): void {
     wrap.className = "ap-inline-bar ap-inline-bar-idle";
 
-    const btnGroup = document.createElement("div");
-    btnGroup.className = "ap-bar-actions";
+    const btnGroup = wrap.createDiv({ cls: "ap-bar-actions" });
 
-    const sendBtn = document.createElement("button");
-    sendBtn.className = "ap-inline-btn ap-inline-btn-primary mod-cta";
-    sendBtn.textContent = this.remoteOwnerLabel
-      ? this.isMobile
-        ? t("bar.sendRemoteMobile", { host: this.remoteOwnerLabel })
-        : t("bar.sendRemote", { host: this.remoteOwnerLabel })
-      : this.isMobile
-        ? t("bar.sendMobile")
-        : t("bar.send");
-    sendBtn.type = "button";
+    const sendBtn = btnGroup.createEl("button", {
+      cls: "ap-inline-btn ap-inline-btn-primary mod-cta",
+      text: this.remoteOwnerLabel
+        ? this.isMobile
+          ? t("bar.sendRemoteMobile", { host: this.remoteOwnerLabel })
+          : t("bar.sendRemote", { host: this.remoteOwnerLabel })
+        : this.isMobile
+          ? t("bar.sendMobile")
+          : t("bar.send"),
+      attr: { type: "button" },
+    });
     bindButtonTap(sendBtn, () => this.callbacks.onTriggerSend(this.filePath));
-    btnGroup.appendChild(sendBtn);
 
     if (this.isRoom && this.callbacks.onManageRoomParticipants) {
-      const membersBtn = document.createElement("button");
-      membersBtn.className = "ap-inline-btn";
-      membersBtn.textContent = t("bar.manageMembers");
-      membersBtn.type = "button";
+      const membersBtn = btnGroup.createEl("button", {
+        cls: "ap-inline-btn",
+        text: t("bar.manageMembers"),
+        attr: { type: "button" },
+      });
       bindButtonTap(membersBtn, () =>
         this.callbacks.onManageRoomParticipants?.(this.filePath)
       );
-      btnGroup.appendChild(membersBtn);
     }
 
-    const switchBtn = document.createElement("button");
-    switchBtn.className = "ap-inline-btn";
-    switchBtn.textContent = this.isRoom ? t("bar.onlyOne") : t("bar.switchAgent");
-    switchBtn.type = "button";
+    const switchBtn = btnGroup.createEl("button", {
+      cls: "ap-inline-btn",
+      text: this.isRoom ? t("bar.onlyOne") : t("bar.switchAgent"),
+      attr: { type: "button" },
+    });
     bindButtonTap(switchBtn, () => this.callbacks.onSwitchTarget(this.filePath));
-    btnGroup.appendChild(switchBtn);
 
-    wrap.appendChild(btnGroup);
-
-    const hint = document.createElement("span");
-    hint.className = "ap-inline-hint";
-    hint.textContent = this.remoteOwnerLabel
-      ? this.isMobile
-        ? t("bar.hintRemoteMobile", { host: this.remoteOwnerLabel })
-        : t("bar.hintRemote", { host: this.remoteOwnerLabel })
-      : t("bar.hintIdle");
-    wrap.appendChild(hint);
+    wrap.createSpan({
+      cls: "ap-inline-hint",
+      text: this.remoteOwnerLabel
+        ? this.isMobile
+          ? t("bar.hintRemoteMobile", { host: this.remoteOwnerLabel })
+          : t("bar.hintRemote", { host: this.remoteOwnerLabel })
+        : t("bar.hintIdle"),
+    });
   }
 }
 

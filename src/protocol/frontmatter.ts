@@ -159,7 +159,7 @@ function formatScalar(val: unknown): string {
   // Quote if contains YAML-special characters, leading/trailing spaces, or looks like bool/num
   if (
     /^[\s]|[\s]$/.test(s) ||
-    /[:#\[\]{},&*!?|>'"%@`]|^\s*-/.test(s) ||
+    /[:#[\]{},&*!?|>'"%@`]|^\s*-/.test(s) ||
     s === "true" ||
     s === "false" ||
     s === "null" ||

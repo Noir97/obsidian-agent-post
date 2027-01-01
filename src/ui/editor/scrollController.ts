@@ -226,7 +226,7 @@ export class AgentDocScrollController {
     if (!scroller || !sizer) return scroller;
     const blocks = Array.from(sizer.children).filter(
       (el): el is HTMLElement =>
-        el instanceof HTMLElement &&
+        el.instanceOf(HTMLElement) &&
         !el.classList.contains("markdown-preview-pusher") &&
         !el.classList.contains("mod-footer") &&
         el.getBoundingClientRect().height > 0
