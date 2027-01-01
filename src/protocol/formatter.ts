@@ -14,6 +14,7 @@ import {
   updateFrontmatter,
 } from "./frontmatter";
 import { findDraftZone } from "./markdown";
+import { t } from "../i18n";
 
 export function formatTimestamp(date: Date = new Date()): string {
   const pad = (n: number) => String(n).padStart(2, "0");
@@ -1100,14 +1101,15 @@ function buildSteersCallout(steers: SteerRecord[]): string {
   if (steers.length === 0) return "";
   return steers
     .map((s) => {
-      const modeLabel = s.mode === "native" ? "原生 Steering" : "中止并转向";
+      const modeLabel =
+        s.mode === "native" ? t("steer.modeNative") : t("steer.modeRedirect");
       const timePart = s.timestamp.split(" ")[1] ?? s.timestamp;
       const body = s.text
         .trim()
         .split(/\r?\n/)
         .map((ln) => `> ${ln}`)
         .join("\n");
-      return `> [!tip] 中途纠偏（${timePart} · ${modeLabel}）\n${body}`;
+      return `> [!tip] ${t("steer.calloutTitle", { time: timePart, mode: modeLabel })}\n${body}`;
     })
     .join("\n\n");
 }
@@ -1118,13 +1120,19 @@ function buildTraceCallout(
   toolsUsed: string[]
 ): string {
   const parts: string[] = [];
-  if (durationMs > 0) parts.push(`耗时 ${(durationMs / 1000).toFixed(1)}s`);
-  if (hydratedLinks.length > 0) parts.push(`注入 ${hydratedLinks.length} 篇双链`);
-  if (toolsUsed.length > 0) parts.push(`调用 ${toolsUsed.length} 次工具`);
+  if (durationMs > 0) {
+    parts.push(t("trace.duration", { sec: (durationMs / 1000).toFixed(1) }));
+  }
+  if (hydratedLinks.length > 0) {
+    parts.push(t("trace.links", { n: hydratedLinks.length }));
+  }
+  if (toolsUsed.length > 0) {
+    parts.push(t("trace.tools", { n: toolsUsed.length }));
+  }
 
   if (parts.length === 0) return "";
 
-  const lines = [`> [!note]- 执行轨迹（${parts.join(" · ")}）`];
+  const lines = [`> [!note]- ${t("trace.title")}（${parts.join(" · ")}）`];
   for (const link of hydratedLinks) {
     lines.push(`> - 注入上下文：\`${link}\``);
   }

@@ -215,26 +215,30 @@ export function buildFolderBadgePills(
   const parts: string[] = [];
 
   if (counts.running > 0) {
-    pills.push({ kind: "running", count: counts.running, label: "运行中" });
-    parts.push(`${counts.running} 运行中`);
+    const lbl = t("badge.running");
+    pills.push({ kind: "running", count: counts.running, label: lbl });
+    parts.push(`${counts.running} ${lbl}`);
   }
   if (counts.unread > 0) {
-    pills.push({ kind: "unread", count: counts.unread, label: "未读" });
-    parts.push(`${counts.unread} 未读`);
+    const lbl = t("badge.unread");
+    pills.push({ kind: "unread", count: counts.unread, label: lbl });
+    parts.push(`${counts.unread} ${lbl}`);
   }
   if (counts.waiting > 0) {
-    pills.push({ kind: "waiting", count: counts.waiting, label: "待放行" });
-    parts.push(`${counts.waiting} 待放行`);
+    const lbl = t("badge.waiting");
+    pills.push({ kind: "waiting", count: counts.waiting, label: lbl });
+    parts.push(`${counts.waiting} ${lbl}`);
   }
   if (counts.error > 0) {
-    pills.push({ kind: "error", count: counts.error, label: "异常" });
-    parts.push(`${counts.error} 异常`);
+    const lbl = t("badge.error");
+    pills.push({ kind: "error", count: counts.error, label: lbl });
+    parts.push(`${counts.error} ${lbl}`);
   }
 
   const tooltip =
     parts.length > 0
-      ? `${parts.join(" · ")}（共 ${counts.total} 个会话）`
-      : `共 ${counts.total} 个会话，全部空闲`;
+      ? t("folder.tooltipActive", { parts: parts.join(" · "), total: counts.total })
+      : t("folder.tooltipCalm", { total: counts.total });
   const sig = pills.map((p) => `${p.kind}:${p.count}`).join(",") + `|${counts.total}`;
 
   return { pills, tooltip, sig };
@@ -658,7 +662,7 @@ export class FileExplorerStatusDecorator {
     const badgeEl = document.createElement("span");
     badgeEl.className = `ap-nav-status-badge ap-nav-badge-${variant} ap-nav-inbox-count`;
     badgeEl.textContent = String(attentionCount);
-    badgeEl.setAttribute("aria-label", `收件箱：${tooltip}`);
+    badgeEl.setAttribute("aria-label", t("folder.inboxAria", { tooltip }));
     titleEl.appendChild(badgeEl);
   }
 

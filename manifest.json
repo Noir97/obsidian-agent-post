@@ -1,10 +1,10 @@
 {
   "id": "agent-post",
   "name": "Agent Post",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "minAppVersion": "1.9.0",
   "description": "No chat sidebar. Turn Codex, Antigravity, Claude Code & WorkBuddy threads into named @agents and append-only Markdown files with checkbox-gated human and cross-agent messaging.",
-  "author": "Wang Neng",
+  "author": "Daniel Wang",
   "authorUrl": "https://github.com/Noir97/obsidian-agent-post",
   "isDesktopOnly": false
 }

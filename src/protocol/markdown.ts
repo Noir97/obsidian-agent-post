@@ -13,16 +13,16 @@ const DRAFT_TARGETS_SHORT = `((?:@${HANDLE_TOKEN})(?:\\s+@${HANDLE_TOKEN})*)`;
 
 // Bottom draft send gate: "- [x] 发送给 @handle1 @handle2 (-> [[dest]])"
 // Supports handles with internal spaces after explicit verb (e.g. "- [x] 发送给 @PA Eval @PA Coder"),
-// plus short form "- [x] @handle1" for single-token handles.
+// plus short form "- [x] @handle1" for single-token handles (case-insensitive for English verbs like "Send to").
 const CHECKED_DRAFT_GATE_RE = new RegExp(
   `^\\s*[-*]\\s+\\[[xX]\\]\\s+(?:${DRAFT_TARGETS_WITH_VERB}|${DRAFT_TARGETS_SHORT})(?:\\s*(?:->|→)\\s*\\[\\[([^\\[\\]|]+)\\]\\])?\\s*$`,
-  "u"
+  "iu"
 );
 
 // Unchecked bottom draft gate (used to detect draft zone / CM6 widget)
 export const UNCHECKED_DRAFT_GATE_RE = new RegExp(
   `^\\s*[-*]\\s+\\[ \\]\\s+(?:${DRAFT_TARGETS_WITH_VERB}|${DRAFT_TARGETS_SHORT})(?:\\s*(?:->|→)\\s*\\[\\[([^\\[\\]|]+)\\]\\])?\\s*$`,
-  "u"
+  "iu"
 );
 
 // Inline checked mention anywhere in a note/thread/room:

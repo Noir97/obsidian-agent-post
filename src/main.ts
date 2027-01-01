@@ -1,7 +1,9 @@
 import {
   App,
   Editor,
+  editorLivePreviewField,
   FileSystemAdapter,
+  getLanguage,
   MarkdownView,
   Notice,
   Platform,
@@ -23,7 +25,11 @@ import {
   VaultFileStat,
 } from "./types";
 import { AgentPostSettingTab } from "./settings";
-import { setUiLocalePreference, t } from "./i18n";
+import {
+  registerObsidianLanguageProvider,
+  setUiLocalePreference,
+  t,
+} from "./i18n";
 import { ContactsRegistry } from "./registry/contacts";
 import { ReceiptStore } from "./registry/receipts";
 import {
@@ -209,6 +215,9 @@ export default class AgentPostPlugin extends Plugin {
   private activeRunListeners = new Set<() => void>();
 
   async onload(): Promise<void> {
+    registerObsidianLanguageProvider(() =>
+      typeof getLanguage === "function" ? getLanguage() : null
+    );
     await this.loadPluginData();
     setUiLocalePreference(this.settings.uiLanguage || "auto");
 
@@ -338,6 +347,7 @@ export default class AgentPostPlugin extends Plugin {
         getRemoteOwnerLabel: (fp) => this.getRemoteOwnerLabelForFile(fp),
         getRemoteRunningOwner: (fp) => this.getRemoteRunningOwnerForFile(fp),
         isMobile: () => this.isMobileClient,
+        livePreviewField: editorLivePreviewField,
         subscribeActiveRuns: (listener) => {
           this.activeRunListeners.add(listener);
           return () => this.activeRunListeners.delete(listener);
@@ -345,7 +355,7 @@ export default class AgentPostPlugin extends Plugin {
         onTriggerSend: (fp) => void this.confirmAndSendFile(fp),
         onCancelRun: (fp) => {
           const stopped = this.relay.cancelAllRunsForFile(fp);
-          if (stopped > 0) new Notice("已停止正在执行的 Agent 任务");
+          if (stopped > 0) new Notice(t("notice.stoppedRun"));
         },
         onSwitchTarget: (fp) => this.openSwitchTargetPicker(fp),
         onManageRoomParticipants: (fp) =>
@@ -795,7 +805,7 @@ export default class AgentPostPlugin extends Plugin {
 
   private async openBindExternalFlow(): Promise<void> {
     if (this.isMobileClient) {
-      new Notice("绑定本机外部会话仅在桌面端可用；移动端可直接新建会话交由桌面主机运行");
+      new Notice(t("notice.desktopOnlyBind"));
       return;
     }
     const merged = await this.fetchMergedExternalThreads();
@@ -809,7 +819,7 @@ export default class AgentPostPlugin extends Plugin {
 
   private async openBatchImportFlow(): Promise<void> {
     if (this.isMobileClient) {
-      new Notice("批量导入本机外部会话仅在桌面端可用");
+      new Notice(t("notice.desktopOnlyBatch"));
       return;
     }
     const merged = await this.fetchMergedExternalThreads();
@@ -900,7 +910,7 @@ export default class AgentPostPlugin extends Plugin {
   private registerCommands(): void {
     this.addCommand({
       id: "confirm-and-send-draft",
-      name: "确认并发送当前会话草稿 (Confirm & Send Draft)",
+      name: t("cmd.sendDraft"),
       editorCheckCallback: (checking, _editor, ctx) => {
         const file = ctx.file;
         if (!file) return false;
@@ -918,27 +928,26 @@ export default class AgentPostPlugin extends Plugin {
 
     this.addCommand({
       id: "new-named-agent-thread",
-      name: "新建命名 Agent 会话 (New Named Agent Thread)",
+      name: t("cmd.newThread"),
       callback: () => this.openNewThreadModal(),
     });
 
     this.addCommand({
       id: "bind-external-thread",
-      name: "绑定外部 Codex / Antigravity 会话为命名 Agent (Bind External Thread)",
+      name: t("cmd.bindExternal"),
       callback: () => void this.openBindExternalFlow(),
     });
 
     this.addCommand({
       id: "batch-import-external-threads",
-      name: "批量导入外部 Codex / Antigravity 会话 (Batch Import Threads)",
+      name: t("cmd.batchImport"),
       callback: () => void this.openBatchImportFlow(),
     });
 
     this.addCommand({
       id: "rename-current-agent",
-      name: "重命名当前 Agent (@handle 与文件名联动) (Rename Agent)",
+      name: t("cmd.renameAgent"),
       checkCallback: (checking) => {
-        if (this.isMobileClient) return false;
         const file = this.app.workspace.getActiveFile();
         if (!file) return false;
         const contact = this.contacts.getByFilePath(file.path);
@@ -952,7 +961,7 @@ export default class AgentPostPlugin extends Plugin {
 
     this.addCommand({
       id: "claim-thread-to-this-host",
-      name: "将此 Agent 会话接管到本机 (Claim Thread on This Machine)",
+      name: t("cmd.claimHost"),
       checkCallback: (checking) => {
         const file = this.app.workspace.getActiveFile();
         if (!file) return false;
@@ -967,7 +976,7 @@ export default class AgentPostPlugin extends Plugin {
 
     this.addCommand({
       id: "rebind-current-thread",
-      name: "换绑当前 Agent 的底层外部会话 (Rebind Thread)",
+      name: t("cmd.rebindThread"),
       checkCallback: (checking) => {
         if (this.isMobileClient) return false;
         const file = this.app.workspace.getActiveFile();
@@ -1014,13 +1023,13 @@ export default class AgentPostPlugin extends Plugin {
 
     this.addCommand({
       id: "new-multi-agent-room",
-      name: "新建多 Agent 共享讨论室 (New Multi-Agent Room)",
+      name: t("cmd.newRoom"),
       callback: () => this.openNewRoomModal(),
     });
 
     this.addCommand({
       id: "manage-room-participants",
-      name: "管理当前讨论室成员 / 拉人 (Manage Room Participants)",
+      name: t("cmd.manageRoom"),
       checkCallback: (checking) => {
         const file = this.app.workspace.getActiveFile();
         if (!file) return false;
@@ -1035,7 +1044,7 @@ export default class AgentPostPlugin extends Plugin {
 
     this.addCommand({
       id: "quote-selection-to-current-thread",
-      name: "将选中内容引用到当前会话草稿 (Quote Selection to ## @me)",
+      name: t("cmd.quoteSelection"),
       editorCheckCallback: (checking, editor, ctx) => {
         const file = ctx.file;
         if (!file || !this.isAgentDocument(file, editor)) return false;
@@ -1049,7 +1058,7 @@ export default class AgentPostPlugin extends Plugin {
 
     this.addCommand({
       id: "send-selection-to-agent",
-      name: "将选中内容投递到指定 @Agent 草稿区 (Send Selection to Agent)",
+      name: t("cmd.sendSelection"),
       editorCallback: (editor: Editor, ctx) => {
         this.openSendSelectionToAgent(editor, ctx.file ?? undefined);
       },
@@ -1057,7 +1066,7 @@ export default class AgentPostPlugin extends Plugin {
 
     this.addCommand({
       id: "switch-draft-target",
-      name: "切换当前草稿的发送目标 @Agent (Switch Draft Target)",
+      name: t("cmd.switchTarget"),
       checkCallback: (checking) => {
         const file = this.app.workspace.getActiveFile();
         if (!file) return false;
@@ -1073,10 +1082,10 @@ export default class AgentPostPlugin extends Plugin {
 
     this.addCommand({
       id: "sync-external-threads",
-      name: "立即同步已绑定的外部会话 (Sync Bound External Threads)",
+      name: t("cmd.syncExternal"),
       callback: async () => {
         if (this.isMobileClient) {
-          new Notice("外部 CLI 会话同步仅在桌面端执行机运行");
+          new Notice(t("notice.desktopOnlySync"));
           return;
         }
         const n = await this.syncEngine.syncBoundThreads();
@@ -1087,10 +1096,10 @@ export default class AgentPostPlugin extends Plugin {
 
     this.addCommand({
       id: "scan-pending-triggers",
-      name: "立即扫描全库待处理复选框 (Scan Vault for Pending Triggers)",
+      name: t("cmd.scanPending"),
       callback: async () => {
         if (this.isMobileClient) {
-          new Notice("移动端为轻客户端模式，勾选复选框后将由桌面主执行机通过同步自动处理");
+          new Notice(t("notice.desktopOnlyScan"));
           return;
         }
         const n = await this.relay.processAllPendingFiles();
@@ -1101,13 +1110,13 @@ export default class AgentPostPlugin extends Plugin {
 
     this.addCommand({
       id: "open-agent-inbox",
-      name: "打开 Agent 收件箱 (Open Agent Inbox)",
+      name: t("cmd.openInbox"),
       callback: () => void this.openInbox(),
     });
 
     this.addCommand({
       id: "open-agent-hub-base",
-      name: "打开 Agent 通讯录与总览表 (Open Agent Hub.base)",
+      name: t("cmd.openHub"),
       callback: async () => {
         await this.ensureWorkspaceFiles(false);
         await this.openFile(this.settings.basePath);
@@ -1116,38 +1125,38 @@ export default class AgentPostPlugin extends Plugin {
 
     this.addCommand({
       id: "toggle-global-pause",
-      name: "暂停 / 恢复全部自动派发 (Toggle Pause)",
+      name: t("cmd.togglePause"),
       callback: async () => {
         this.settings.paused = !this.settings.paused;
         await this.saveSettings();
         this.refreshStatusBar();
-        new Notice(this.settings.paused ? "⏸ Agent Post 已暂停" : "▶️ Agent Post 已恢复运行");
+        new Notice(this.settings.paused ? t("notice.paused") : t("notice.resumed"));
       },
     });
 
     this.addCommand({
       id: "steer-active-run",
-      name: "中途纠偏当前运行中的 Agent (Steer Active Run)",
+      name: t("cmd.steerRun"),
       callback: () => {
         const view = this.app.workspace.getActiveViewOfType(MarkdownView);
         const file = view?.file;
         if (!view || !file || !this.relay.getActiveRunForFile(file.path)) {
-          new Notice("当前文档没有正在运行的 Agent 任务");
+          new Notice(t("notice.noActiveRun"));
           return;
         }
         this.focusBottomDraftLine(file.path);
-        new Notice("请在底部 `## @me` 写纠偏内容（支持贴图/双链），按 ⌘+Enter 发送", 3000);
+        new Notice(t("notice.steerPromptHint"), 3000);
       },
     });
 
     this.addCommand({
       id: "cancel-active-run",
-      name: "停止当前文档运行中的 Agent (Cancel Active Run)",
+      name: t("cmd.cancelRun"),
       callback: () => {
         const file = this.app.workspace.getActiveFile();
         if (!file) return;
         const n = this.relay.cancelAllRunsForFile(file.path);
-        new Notice(n > 0 ? "已发送中止信号" : "当前文档没有正在执行的 Agent 任务");
+        new Notice(n > 0 ? t("notice.cancelSent") : t("notice.noActiveRun"));
       },
     });
   }
@@ -1362,15 +1371,15 @@ export default class AgentPostPlugin extends Plugin {
     const content = await this.vaultBridge.read(filePath);
     const draft = findDraftZone(content);
     if (!draft) {
-      new Notice("未在文档底部找到 `## @me` 草稿区与发送复选框");
+      new Notice(t("notice.noDraftZone"));
       return;
     }
     if (!draft.draftText) {
-      const isRunning = Boolean(this.relay.getActiveRunForFile(filePath));
+      const isRunning =
+        Boolean(this.relay.getActiveRunForFile(filePath)) ||
+        Boolean(this.getRemoteRunningOwnerForFile(filePath));
       new Notice(
-        isRunning
-          ? "请在底部 `## @me` 写下中途纠偏内容（支持贴图/双链）再按 ⌘+Enter"
-          : "草稿区为空，请先写下你的追问再发送"
+        isRunning ? t("notice.emptySteerDraft") : t("notice.emptyDraft")
       );
       this.focusBottomDraftLine(filePath);
       return;
@@ -1393,8 +1402,8 @@ export default class AgentPostPlugin extends Plugin {
       const isRemoteRunning = Boolean(this.getRemoteRunningOwnerForFile(filePath));
       new Notice(
         isRemoteRunning
-          ? `已写入中途纠偏，等待归属主机 [${remoteOwner}] 通过同步接管`
-          : `已写入发送标记，等待归属主机 [${remoteOwner}] 通过同步执行`,
+          ? t("notice.dispatchedRemoteSteer", { host: remoteOwner })
+          : t("notice.dispatchedRemote", { host: remoteOwner }),
         5000
       );
       return;
@@ -1411,7 +1420,7 @@ export default class AgentPostPlugin extends Plugin {
     new ContactPickerModal(
       this.app,
       this.contacts.listAll(true),
-      "选择本轮发送目标 @Agent...",
+      t("modal.switchTargetPlaceholder"),
       async (contact) => {
         await this.vaultBridge.process(filePath, (doc) => {
           const lines = doc.split(/\r?\n/);
@@ -1423,7 +1432,7 @@ export default class AgentPostPlugin extends Plugin {
           }
           return doc;
         });
-        new Notice(`本轮发送目标已切换为 @${contact.handle}`);
+        new Notice(t("notice.targetSwitched", { handle: contact.handle }));
       }
     ).open();
   }
@@ -1435,7 +1444,7 @@ export default class AgentPostPlugin extends Plugin {
     const content = await this.vaultBridge.read(filePath);
     const { data } = splitFrontmatter(content);
     if (data.type !== "agent-room") {
-      new Notice("当前文档不是讨论室 (type: agent-room)");
+      new Notice(t("notice.notARoom"));
       return;
     }
 
@@ -1459,9 +1468,10 @@ export default class AgentPostPlugin extends Plugin {
         );
         this.refreshStatusBar();
         new Notice(
-          `讨论室成员已更新（共 ${participants.length} 位：${participants
-            .map((p) => `@${p}`)
-            .join(" ")}）`
+          t("notice.roomMembersUpdated", {
+            n: participants.length,
+            members: participants.map((p) => `@${p}`).join(" "),
+          })
         );
       }
     ).open();
@@ -2146,7 +2156,7 @@ export default class AgentPostPlugin extends Plugin {
       targetThreadId: contact?.threadId || undefined,
     });
     if (decision.action === "run") return null;
-    return decision.ownerLabel || "主执行机";
+    return decision.ownerLabel || t("notice.defaultOwnerHost");
   }
 
   private getRemoteRunningOwnerForFile(filePath: string): string | null {

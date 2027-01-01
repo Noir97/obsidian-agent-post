@@ -10,7 +10,14 @@ import {
   evaluateHostOwnership,
   getPlatformLabel,
 } from "../src/registry/device";
-import { classifyExternalUpdateScrollAction } from "../src/ui/threadWidget";
+import {
+  classifyExternalUpdateScrollAction,
+  findHiddenProtocolMetaRanges,
+} from "../src/ui/threadWidget";
+import {
+  detectObsidianLocale,
+  registerObsidianLanguageProvider,
+} from "../src/i18n";
 
 describe("v0.5.0 Mobile Client Dual-Mode Compatibility", () => {
   it("pure-JS sha256Hex matches Node crypto.createHash('sha256') byte-for-byte", () => {
@@ -99,6 +106,8 @@ describe("v0.5.0 Mobile Client Dual-Mode Compatibility", () => {
 
     const mockObsidian = {
       Platform: { isMobile: true, isIosApp: true, isAndroidApp: false },
+      getLanguage: () => "en",
+      editorLivePreviewField: { __mock: true },
       Plugin: MockPlugin,
       PluginSettingTab: class {},
       Modal: class {},
@@ -278,5 +287,40 @@ describe("v0.5.0 Mobile Client Dual-Mode Compatibility", () => {
         prevScrollTop: 900,
       })
     ).toBe("noop");
+  });
+
+  it("hides machine-only %% ap:... %% metadata lines & inline receipts while preserving user %% @handle %% comments", () => {
+    const sample = [
+      "### T056 · @me · 2027-01-01 16:31",
+      "%% ap:turn=u_056 | from=@me | done=b04dfb3d84e3c3e0a7b2 %%",
+      "",
+      "Hello world",
+      "%% @Reviewer please check this paragraph %%",
+      "- [x] @Reviewer review this %% ap:done=1234abcd %%",
+      "### T056 · @AgentPostCoder · 2027-01-01 16:34",
+      "%% ap:turn=agy_step_1188 | provider=agy | from=@AgentPostCoder %%",
+    ].join("\n");
+
+    const ranges = findHiddenProtocolMetaRanges(sample);
+    expect(ranges.map((r) => r.kind)).toEqual(["line", "inline", "line"]);
+
+    // Applying the hidden ranges strips all ap:... metadata cleanly while keeping user comments intact
+    let visible = sample;
+    for (const r of [...ranges].sort((a, b) => b.from - a.from)) {
+      visible = visible.slice(0, r.from) + visible.slice(r.to);
+    }
+    expect(visible).not.toContain("ap:turn=");
+    expect(visible).not.toContain("ap:done=");
+    expect(visible).toContain("%% @Reviewer please check this paragraph %%");
+    expect(visible).toContain("- [x] @Reviewer review this");
+    expect(visible).toContain("### T056 · @me · 2027-01-01 16:31\n\nHello world");
+  });
+
+  it("prefers Obsidian getLanguage() so English Obsidian on a Chinese OS resolves to 'en'", () => {
+    registerObsidianLanguageProvider(() => "en");
+    expect(detectObsidianLocale()).toBe("en");
+    registerObsidianLanguageProvider(() => "zh-CN");
+    expect(detectObsidianLocale()).toBe("zh");
+    registerObsidianLanguageProvider(() => null);
   });
 });

@@ -28,6 +28,7 @@ export interface ThreadWidgetCallbacks {
   getRemoteOwnerLabel?: (filePath: string) => string | null;
   getRemoteRunningOwner?: (filePath: string) => string | null;
   isMobile?: () => boolean;
+  livePreviewField?: StateField<boolean>;
   subscribeActiveRuns?: (listener: () => void) => () => void;
   onTriggerSend: (filePath: string) => void;
   onCancelRun: (filePath: string) => void;
@@ -729,10 +730,126 @@ function createExternalUpdateScrollGuard() {
   );
 }
 
+const STANDALONE_PROTOCOL_META_LINE_RE = /^\s*%%\s*ap:[^%\n]+%%\s*$/;
+const INLINE_PROTOCOL_STAMP_RE = /[ \t]*%%\s*ap:(?:done|sent|running|error)=[^%\n]+%%/g;
+
+export interface HiddenMetaRange {
+  from: number;
+  to: number;
+  kind: "line" | "inline";
+}
+
+/**
+ * Pure helper locating Agent Post's machine-only `%% ap:... %%` metadata lines
+ * and inline receipt stamps so Live Preview can hide them cleanly without modifying
+ * the underlying Markdown file (and without hiding user `%% @handle ... %%` comments).
+ */
+export function findHiddenProtocolMetaRanges(docText: string): HiddenMetaRange[] {
+  const ranges: HiddenMetaRange[] = [];
+  let offset = 0;
+  const lines = docText.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const lineFrom = offset;
+    const lineTo = offset + line.length;
+    const hasTrailingNewline = i < lines.length - 1;
+
+    if (STANDALONE_PROTOCOL_META_LINE_RE.test(line)) {
+      if (hasTrailingNewline) {
+        ranges.push({ from: lineFrom, to: lineTo + 1, kind: "line" });
+      } else if (lineFrom > 0) {
+        ranges.push({ from: lineFrom - 1, to: lineTo, kind: "line" });
+      } else if (lineTo > lineFrom) {
+        ranges.push({ from: lineFrom, to: lineTo, kind: "line" });
+      }
+    } else if (line.includes("%%") && line.includes("ap:")) {
+      INLINE_PROTOCOL_STAMP_RE.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = INLINE_PROTOCOL_STAMP_RE.exec(line)) !== null) {
+        ranges.push({
+          from: lineFrom + m.index,
+          to: lineFrom + m.index + m[0].length,
+          kind: "inline",
+        });
+      }
+    }
+
+    offset = lineTo + (hasTrailingNewline ? 1 : 0);
+  }
+  return ranges;
+}
+
+function buildHiddenProtocolMetaDecorations(
+  state: EditorState,
+  livePreviewField?: StateField<boolean>
+): DecorationSet {
+  // Only hide in Live Preview; keep raw Markdown 100% visible in Source Mode.
+  const isLivePreview =
+    livePreviewField !== undefined
+      ? state.field(livePreviewField, false) === true
+      : false;
+  if (!isLivePreview) return Decoration.none;
+
+  const doc = state.doc;
+  const sel = state.selection.main;
+  const builder = new RangeSetBuilder<Decoration>();
+
+  for (let ln = 1; ln <= doc.lines; ln++) {
+    const line = doc.line(ln);
+    const text = line.text;
+    if (!text.includes("%%") || !text.includes("ap:")) continue;
+
+    if (STANDALONE_PROTOCOL_META_LINE_RE.test(text)) {
+      const from = line.from;
+      const to = ln < doc.lines ? line.to + 1 : line.to;
+      if (to > from) {
+        builder.add(from, to, Decoration.replace({}));
+      }
+      continue;
+    }
+
+    INLINE_PROTOCOL_STAMP_RE.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = INLINE_PROTOCOL_STAMP_RE.exec(text)) !== null) {
+      const from = line.from + m.index;
+      const to = from + m[0].length;
+      // Reveal inline stamp if cursor is explicitly inside it
+      if (sel.from <= to && sel.to >= from) continue;
+      if (to > from) {
+        builder.add(from, to, Decoration.replace({}));
+      }
+    }
+  }
+
+  return builder.finish();
+}
+
+function createHiddenProtocolMetaField(livePreviewField?: StateField<boolean>) {
+  return StateField.define<DecorationSet>({
+    create(state) {
+      return buildHiddenProtocolMetaDecorations(state, livePreviewField);
+    },
+    update(decorations, tr) {
+      if (
+        tr.docChanged ||
+        tr.selection ||
+        (livePreviewField !== undefined &&
+          tr.startState.field(livePreviewField, false) !==
+            tr.state.field(livePreviewField, false))
+      ) {
+        return buildHiddenProtocolMetaDecorations(tr.state, livePreviewField);
+      }
+      return decorations;
+    },
+    provide: (field) => EditorView.decorations.from(field),
+  });
+}
+
 /**
  * CodeMirror 6 StateField (required by CM6 for block decorations) rendering
  * a minimal action bar below the bottom checkbox gate of agent-thread / agent-room docs
  * (unified native Markdown `## @me` draft zone for both normal send and mid-turn Steering),
+ * plus a Live Preview decorator hiding machine-only `%% ap:... %%` metadata lines,
  * plus a universal external/sync scroll guard that prevents Obsidian Desktop & Mobile from
  * snapping scrollTop back to line 1 when replies or iCloud syncs update the active Thread.
  */
@@ -779,5 +896,10 @@ export function createThreadActionBarExtension(
     ])
   );
 
-  return [widgetField, sendKeymap, createExternalUpdateScrollGuard()];
+  return [
+    widgetField,
+    createHiddenProtocolMetaField(callbacks.livePreviewField),
+    sendKeymap,
+    createExternalUpdateScrollGuard(),
+  ];
 }

@@ -352,21 +352,21 @@ export class NewRoomModal extends Modal {
   onOpen(): void {
     const { contentEl } = this;
     contentEl.empty();
-    contentEl.createEl("h2", { text: "新建多 Agent 共享讨论室 (Room)" });
+    contentEl.createEl("h2", { text: t("modal.newRoomHeading") });
 
     new Setting(contentEl)
-      .setName("讨论室主题")
-      .addText((t) =>
-        t.setPlaceholder("例如：插件架构评审").onChange((v) => {
+      .setName(t("modal.roomTopic"))
+      .addText((input) =>
+        input.setPlaceholder(t("modal.roomTopicPlaceholder")).onChange((v) => {
           this.title = v.trim();
         })
       );
 
-    contentEl.createEl("h4", { text: "选择参与的命名 Agent" });
+    contentEl.createEl("h4", { text: t("modal.roomPickAgents") });
     const named = this.contacts.filter((c) => !c.isBuiltin);
     if (named.length === 0) {
       contentEl.createEl("p", {
-        text: "尚无命名 Agent，将默认邀请 @codex 与 @agy。",
+        text: t("modal.roomNoAgents"),
         cls: "setting-item-description",
       });
     } else {
@@ -374,8 +374,8 @@ export class NewRoomModal extends Modal {
         new Setting(contentEl)
           .setName(`@${c.handle} (${c.provider})`)
           .setDesc(c.description || c.filePath)
-          .addToggle((t) =>
-            t.setValue(false).onChange((v) => {
+          .addToggle((toggle) =>
+            toggle.setValue(false).onChange((v) => {
               if (v) this.selected.add(c.handle);
               else this.selected.delete(c.handle);
             })
@@ -384,17 +384,17 @@ export class NewRoomModal extends Modal {
     }
 
     new Setting(contentEl)
-      .setName("启用有界自动接力 (auto-bounded)")
-      .setDesc("默认关闭（人类点勾放行）；开启后允许受邀 Agent 在 max_hops 内自动互相接力")
-      .addToggle((t) =>
-        t.setValue(false).onChange((v) => {
+      .setName(t("modal.autoRelay"))
+      .setDesc(t("modal.autoRelayDesc"))
+      .addToggle((toggle) =>
+        toggle.setValue(false).onChange((v) => {
           this.autoBounded = v;
         })
       );
 
     new Setting(contentEl).addButton((b) =>
       b
-        .setButtonText("创建讨论室")
+        .setButtonText(t("modal.createRoomBtn"))
         .setCta()
         .onClick(async () => {
           const title = this.title || `多Agent讨论 ${new Date().toISOString().slice(0, 10)}`;
@@ -922,7 +922,7 @@ export class ManageRoomParticipantsModal extends Modal {
     const named = this.contacts.filter((c) => !c.isBuiltin);
     const builtins = this.contacts.filter((c) => c.isBuiltin);
 
-    contentEl.createEl("h4", { text: "命名 Agent" });
+    contentEl.createEl("h4", { text: t("modal.manageRoomNamed") });
     if (named.length === 0) {
       contentEl.createEl("p", {
         text: "通讯录里暂无命名 Agent，可先在下方邀请通用 @codex / @agy。",
@@ -943,7 +943,7 @@ export class ManageRoomParticipantsModal extends Modal {
     }
 
     if (builtins.length > 0) {
-      contentEl.createEl("h4", { text: "通用内置 Agent" });
+      contentEl.createEl("h4", { text: t("modal.manageRoomBuiltins") });
       for (const c of builtins) {
         const isSelected = this.hasSelected(c.handle);
         new Setting(contentEl)

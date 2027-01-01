@@ -39,6 +39,7 @@ import {
 } from "../protocol/formatter";
 import { buildAgentEnvelope } from "../protocol/envelope";
 import { ContactsRegistry } from "../registry/contacts";
+import { t } from "../i18n";
 import { ReceiptStore } from "../registry/receipts";
 import {
   createDefaultLocalDeviceConfig,
@@ -214,8 +215,8 @@ export class RelayEngine {
       run.steers.push(record);
       run.statusText =
         res.mode === "native"
-          ? `已注入原生纠偏（共 ${run.steers.length} 次）...`
-          : `已中止当前步骤并转向新指令（共 ${run.steers.length} 次）...`;
+          ? t("notice.steerStatusNative", { n: run.steers.length })
+          : t("notice.steerStatusRedirect", { n: run.steers.length });
 
       if (commitDraft) {
         await this.vault.process(filePath, (latest) =>
@@ -298,8 +299,8 @@ export class RelayEngine {
           await this.receipts.markDone(trigger.receiptKey);
           const modeLabel =
             res.mode === "native"
-              ? "原生 Steering 已注入"
-              : "已中止当前步骤并转向新指令";
+              ? t("notice.steerNativeSent")
+              : t("notice.steerRedirectSent");
           this.hooks.onNotice?.(`🧭 ${modeLabel}`);
           dispatched++;
         } else {
@@ -315,7 +316,9 @@ export class RelayEngine {
             lines[idx] = lines[idx].replace(/\[[xX]\]/, "[ ]");
             return lines.join("\n");
           });
-          this.hooks.onNotice?.(`中途纠偏未生效：${res.error ?? "请重试"}`);
+          this.hooks.onNotice?.(
+            t("notice.steerFailed", { error: res.error ?? "retry" })
+          );
         }
         continue;
       }
@@ -546,7 +549,10 @@ export class RelayEngine {
         provider: contact.provider,
         startedAt: Date.now(),
         stage: "starting",
-        statusText: `正在连接 @${contact.handle} (${contact.provider})...`,
+        statusText: t("notice.connecting", {
+          handle: contact.handle,
+          provider: contact.provider,
+        }),
         abortController,
         turnSeq: committedTurnSeq,
         steers: [],
@@ -1020,7 +1026,7 @@ export class RelayEngine {
         title: `执行失败 · ${lastError.slice(0, 32)}`,
         targetPath: sourcePath,
       });
-      this.hooks.onNotice?.(`Agent Post 失败：${lastError}`);
+      this.hooks.onNotice?.(t("notice.runFailed", { error: lastError }));
       return false;
     }
 

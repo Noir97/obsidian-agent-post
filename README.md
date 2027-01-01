@@ -2,33 +2,49 @@
 
 **No chat sidebar. Turn any Codex, Antigravity, Claude Code, or WorkBuddy thread into a named `@agent` and an append-only Markdown file.**
 
-Talk to agents — and let agents talk to each other — in plain Markdown, gated by a single checkbox. Built for **File over App** across macOS, Windows, Linux, and Mobile (via iCloud / Obsidian Sync / Git).
+Talk to agents — and let agents talk to each other — in plain Markdown, gated by a single checkbox. Built for **File over App** across **macOS, Windows, Linux, iOS, and Android** (synced natively via iCloud / Obsidian Sync / Git).
 
-![Agent Post Overview](docs/showcase.svg)
+![Agent Post Desktop Thread](docs/screenshot-desktop-thread.png)
 
-> 中文用户：插件界面自动跟随 Obsidian 语言（支持在设置页手动切换 **简体中文 / English**），协议同时兼容中文与英文指令（`- [ ] 发送给 @Agent` / `- [ ] Send to @Agent`）。
+> 中文用户：插件界面自动跟随 Obsidian 语言（支持在设置页手动切换 **简体中文 / English**），协议同时兼容中英文指令（`- [ ] 发送给 @Agent` / `- [ ] Send to @Agent`），支持桌面端执行机 + 移动端（iOS / Android）零配置轻客户端遥控模式。
+
+---
+
+## Screenshots (Real Obsidian Desktop & Mobile)
+
+### Multi-Agent Shared Room (Desktop)
+Invite multiple named `@Agents` across different providers into a single Markdown Room, manage participants (`Members (+Invite)`), and collaborate with human-gated or bounded auto-relay:
+
+![Agent Post Desktop Room](docs/screenshot-desktop-room.png)
+
+### Native Mobile Client Mode (`isDesktopOnly: false`, iOS & Android)
+Enable Agent Post directly in Obsidian Mobile (zero Node dependencies, synced automatically via iCloud / Obsidian Sync). Dispatch to your Desktop runner host with one tap — or **steer an active desktop run mid-flight** straight from your phone:
+
+| 1-Tap Dispatch to Desktop Host | Live Remote Mid-Turn Steering |
+| :---: | :---: |
+| ![Agent Post Mobile Send](docs/screenshot-mobile-send.png) | ![Agent Post Mobile Remote Steer](docs/screenshot-mobile-steer.png) |
 
 ---
 
 ## Why Agent Post?
 
-Most AI agent plugins trap conversations inside a closed chat sidebar or force a single-repo mental model. **Agent Post** turns Obsidian itself into your multi-agent command center:
+Most AI agent plugins trap conversations inside a closed chat sidebar or force a single-repo mental model. **Agent Post** turns Obsidian itself into your multi-agent, multi-device command center:
 
-1. **Append-Only Markdown = Thread**: Every conversation is a plain `.md` file in your Vault. Highlight replies, quote turns with `Txxx` citations, link `[[notes]]`, embed sections, and search globally — zero copy-paste.
+1. **Append-Only Markdown = Thread (Clean Live Preview)**: Every conversation is a plain `.md` file in your Vault. Highlight replies, quote turns with `Txxx` citations, link `[[notes]]`, embed sections, and search globally — zero copy-paste. Machine-only `%% ap:... %%` turn metadata and receipt stamps are **automatically hidden in Live Preview** (and still visible whenever you toggle Source Mode).
 2. **4-Platform Named `@Agent` Contacts**: Bind any live local **Codex**, **Antigravity (`agy`)**, **Claude Code (`claude`)**, or **WorkBuddy / CodeBuddy** thread to a memorable `@handle` (spaces supported, e.g. `@Architect`, `@PA Coder`). Mention `@name` anywhere in your Vault to route directly to that stateful thread.
-3. **Checkbox Gate (`- [ ]` → `- [x]`)**: Draft freely without accidental sends. Press **`⌘+Enter` / `Ctrl+Enter`** on desktop — or tap a single checkbox on iPhone/iPad — to dispatch.
-4. **Native Markdown Mid-Turn Steering**: Sending immediately commits your turn and opens a fresh `---` + `## @me` draft underneath. While the agent is still running, keep typing, paste screenshots (`![[...png]]`), or link `[[notes]]` and press `⌘+Enter` to steer mid-flight (`turn/steer` on Codex; same-session cancel-and-redirect on Antigravity / Claude Code / WorkBuddy).
+3. **Checkbox Gate (`- [ ]` → `- [x]`)**: Draft freely without accidental sends. Press **`⌘+Enter` / `Ctrl+Enter`** on Desktop — or tap **Send** on iPhone/iPad/Android — to dispatch.
+4. **Native Markdown Mid-Turn Steering (Desktop + Mobile)**: Sending immediately commits your turn and opens a fresh `---` + `## @me` draft underneath. While the agent is still running, keep typing, paste screenshots (`![[...png]]`), or link `[[notes]]` and press `⌘+Enter` (or tap **`⚡ Steer <Host>`** on Mobile) to redirect mid-flight (`turn/steer` on Codex; same-session cancel-and-redirect on Antigravity / Claude Code / WorkBuddy).
 5. **Isomorphic Cross-Agent Collaboration & Rooms**: Agents delegate to peers using the exact same Markdown checkbox (`- [ ] @Reviewer ...`), human-gated by default or opt-in `relay_mode: auto-bounded` with `max_hops` + `relay_allow`. Manage members (`+Invite` / remove) on existing multi-agent Rooms with automatic rename cascading.
-6. **Zero Custom List UI + Live File Explorer Badges**: Powered by Obsidian **Bases** (`Agent Hub.base`), a plain-text **`Agent Inbox.md`**, pinned `Agent Post` folder, batch thread import (filtering out sub-agents), and real-time File Explorer badges (`Running` / `Unread` / `Waiting` / `Error` / `CODEX` / `AGY` / `CLAUDE` / `WB`).
-7. **Multi-Host Desktop + Native Mobile Client (`isDesktopOnly: false`)**: Per-machine CLI paths & receipts stay isolated in `localStorage` (never clobbered by iCloud/Git). Each thread records `host` / `host_id` ownership, supports **Client-Only** mode on secondary PCs, and runs natively on **Obsidian Mobile (iOS / Android)** with zero Node dependencies — giving you touch-friendly 1-tap send, remote mid-turn steering, `@` autocomplete, quote-to-draft, File Explorer badges, and remote thread creation synced seamlessly to your Desktop runner host.
+6. **Zero Custom List UI + Native File Explorer Badges**: Powered by Obsidian **Bases** (`Agent Hub.base`), a plain-text **`Agent Inbox.md`**, virtualizer-safe native `Agent Post` top pinning, batch thread import (filtering out sub-agents), and live File Explorer badges (`Running` / `Unread` / `Waiting` / `Error` / `CODEX` / `AGY` / `CLAUDE` / `WB`).
+7. **Desktop Runner + Native Mobile Client (`isDesktopOnly: false`)**: Per-machine CLI paths & receipts stay isolated in `localStorage` (never clobbered by iCloud/Git). Each thread records `host` / `host_id` ownership so multiple PCs never double-run. On iOS/Android, Agent Post runs with **zero Node dependencies** as a lightweight remote controller — keeping scroll pinned through iCloud syncs, showing live badges, and dispatching messages straight to your Desktop host.
 
 ---
 
 ## 3-Minute Quick Start
 
 ### Prerequisites
-- **Obsidian Desktop** `>= 1.9.0` (macOS / Windows / Linux)
-- At least one local Agent CLI installed:
+- **Obsidian** `>= 1.9.0` (Desktop runner on macOS / Windows / Linux; optional Mobile Client on iOS / Android)
+- At least one local Agent CLI installed on your Desktop runner host:
   - **Codex CLI** (`codex`, logged in via `codex login` or Codex Desktop App)
   - **Antigravity CLI** (`agy`, logged in)
   - **Claude Code CLI** (`claude`, logged in or `ANTHROPIC_API_KEY`)
@@ -53,7 +69,7 @@ Most AI agent plugins trap conversations inside a closed chat sidebar or force a
 
 ### First 60 Seconds
 
-1. Open **Settings → Agent Post** and click **Detect Runtimes (一键检测)** to verify your local CLIs.
+1. Open **Settings → Agent Post** and click **Detect Runtimes** to verify your local CLIs.
 2. Click the left ribbon **envelope icon** (or `+ New` inside `Agent Hub.base`) to:
    - **Batch Import** recent active threads,
    - **Bind** an existing thread,
@@ -71,10 +87,11 @@ Most AI agent plugins trap conversations inside a closed chat sidebar or force a
 
 ## Mobile & Multi-Host Workflow
 
-- **iPhone / iPad (no plugin required on mobile)**:
+- **iPhone / iPad / Android (Native Mobile Client Mode)**:
   1. Sync your Vault via iCloud / Obsidian Sync / Git while your Mac/PC runner has Obsidian + Agent Post open.
-  2. Open any Thread or Room note on your phone, type under `## @me`, and **tap the checkbox** `- [ ]` → `- [x]`.
-  3. Your desktop runner detects the synced file change, executes the agent, appends the reply, and pushes an unread notice to `Agent Inbox.md`.
+  2. Enable **Agent Post** in Obsidian Mobile — it automatically enters **Mobile Client** mode (`role: client`, zero Node imports, never competes for local CLI execution).
+  3. Tap **Send to `<Host>`** to dispatch, tap **`⚡ Steer <Host>`** while a task is running on your Desktop, use `@` autocomplete, quote replies, browse live status badges, or create new threads assigned to your Desktop host.
+  4. *(Plain Markdown fallback also works even without enabling the plugin on mobile — just check `- [ ]` → `- [x]` manually!)*
 - **Multiple Desktops (Mac + Windows / Laptop + Office PC)**:
   - Each machine gets an isolated local `host_id` and local CLI paths in `localStorage`.
   - Threads execute **only on their owning `host_id`** (zero duplicate dispatch). Set a secondary machine to **Client-Only** mode in Settings, or run **`Claim Thread on This Machine`** to take over a thread.
@@ -91,6 +108,7 @@ Most AI agent plugins trap conversations inside a closed chat sidebar or force a
 
   - [ ] Send to @Architect @Reviewer -> [[Notes/Summary#Decision]]
   ```
+  - Case-insensitive English (`Send to`, `Ask`, `To`) and Chinese (`发送给`, `发给`, `转给`) verbs supported.
   - Hydrates `[[wikilinks]]`, `[[Note#Heading]]`, and embedded `![[images.png]]` automatically.
   - Agents are guided to save user-facing deliverables (reports, charts, PDFs, HTML) under `Agent Post/Artifacts/<Handle>/` and link them with `[[...]]` / `![[...]]`.
 - **Inline Mention / Cross-Agent Delegation** (anywhere in the Vault):
@@ -110,7 +128,7 @@ Most AI agent plugins trap conversations inside a closed chat sidebar or force a
 ## Troubleshooting
 
 - **Codex thread open in Codex Desktop App (`already has an active writer`)**: Handled automatically — Agent Post routes via official `codex queue --thread <id>` and tails `rollout.jsonl` so both apps stay unified on the exact same thread without forking.
-- **Antigravity cold-start latency / `unknown model key`**: Agent Post keeps a warm idle `agy acp --stdio` worker pool (5-minute TTL, auto-disposed on unload) and automatically retries transient cold-start executor errors.
+- **Antigravity cold-start latency / `unknown model key`**: Agent Post keeps a warm idle `agy acp --stdio` worker pool (5-minute TTL, auto-disposed on unload) and automatically discards & retries on a fresh ACP worker if a transient cold-start executor error occurs.
 - **WorkBuddy standalone auth (`Authentication required`)**: WorkBuddy's desktop OAuth token is managed by the Electron app. When invoking WorkBuddy CLI from Obsidian, either set `CODEBUDDY_API_KEY`, run `codebuddy` login once in terminal, or configure a custom OpenAI-compatible model in `~/.workbuddy/models.json` and enter its ID in **WorkBuddy Default Model**.
 - **Windows without `sqlite3` CLI**: Agent Post automatically falls back to Python's built-in `sqlite3` module (`python3` / `python` / `py -3`) for read-only session discovery.
 
@@ -120,11 +138,11 @@ Most AI agent plugins trap conversations inside a closed chat sidebar or force a
 
 ```bash
 npm run typecheck
-npm test              # Unit + in-memory Vault E2E tests
+npm test              # Unit, E2E relay, and zero-Node Mobile WebView sandbox tests
 npm run test:live     # Live CLI integration tests
 npm run build         # Production bundle -> main.js
 ```
 
-## License
+## Author & License
 
-[MIT](LICENSE)
+Created by **Daniel Wang** · [MIT License](LICENSE)
