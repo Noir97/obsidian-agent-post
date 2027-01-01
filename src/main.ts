@@ -68,6 +68,7 @@ import {
 } from "./ui/threadWidget";
 import { AgentDocScrollController } from "./ui/editor/scrollController";
 import { FileExplorerStatusDecorator } from "./ui/fileExplorerBadges";
+import { AgentPropertiesDecorator } from "./ui/propertiesCleaner";
 import {
   BatchImportSelection,
   BatchImportThreadsModal,
@@ -102,6 +103,7 @@ export default class AgentPostPlugin extends Plugin {
   private renameService!: RenameService;
   private scrollController!: AgentDocScrollController;
   private fileExplorerBadges!: FileExplorerStatusDecorator;
+  private propertiesDecorator!: AgentPropertiesDecorator;
   private statusBarEl: HTMLElement | null = null;
   private debounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private syncTimerId: number | null = null;
@@ -240,6 +242,10 @@ export default class AgentPostPlugin extends Plugin {
       (fp) => this.relay.getActiveRunForFile(fp),
       (fp) => this.syncEngine.getExternalRunForFile(fp),
       () => this.settings
+    );
+    this.propertiesDecorator = new AgentPropertiesDecorator(
+      this.app,
+      this.contacts
     );
 
     // 1. Settings tab
@@ -423,6 +429,7 @@ export default class AgentPostPlugin extends Plugin {
       this.registerEvent(
         this.app.workspace.on("layout-change", () => {
           this.fileExplorerBadges.scheduleRefresh();
+          this.propertiesDecorator.refresh();
         })
       );
       this.registerEvent(
@@ -430,11 +437,13 @@ export default class AgentPostPlugin extends Plugin {
           if (file) {
             void this.markOpenedThreadAsRead(file);
             void this.scrollController.maybeScrollAgentDocToBottom(file);
+            window.setTimeout(() => this.propertiesDecorator.refresh(), 60);
           }
         })
       );
 
       this.fileExplorerBadges.refresh();
+      this.propertiesDecorator.refresh();
 
       // Sync any stale bottom checkbox handles after renames; only Desktop runners
       // backfill local thread ownership, scan pending triggers, or poll local CLI sessions.
@@ -450,6 +459,7 @@ export default class AgentPostPlugin extends Plugin {
 
   onunload(): void {
     this.fileExplorerBadges?.destroy();
+    this.propertiesDecorator?.destroy();
     for (const t of this.debounceTimers.values()) {
       clearTimeout(t);
     }
@@ -667,15 +677,13 @@ export default class AgentPostPlugin extends Plugin {
     new NewRoomModal(
       this.app,
       this.contacts.listAll(true),
-      async ({ title, participants, autoBounded }) => {
+      async ({ title, participants }) => {
         await this.vaultBridge.ensureFolder(this.settings.roomsFolder);
         const safeName = title.replace(/[\\/:*?"<>|]/g, "-");
         const path = `${this.settings.roomsFolder}/${safeName}.md`;
         const content = renderNewRoomDocument({
           title,
           participants,
-          relayMode: autoBounded ? "auto-bounded" : "human-gated",
-          maxHops: this.settings.defaultAutoRelayMaxHops,
         });
         this.internalCreates.add(path);
         try {
@@ -1221,7 +1229,7 @@ export default class AgentPostPlugin extends Plugin {
       ? data.participants.map((p) => String(p).trim().replace(/^@+/, "")).filter(Boolean)
       : [];
     const currentRelayMode =
-      data.relay_mode === "auto-bounded" ? "auto-bounded" : "human-gated";
+      data.relay_mode === "human-gated" ? "human-gated" : "auto-bounded";
     const roomTitle =
       filePath.split("/").pop()?.replace(/\.md$/i, "") ?? filePath;
 

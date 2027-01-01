@@ -50,6 +50,8 @@ export interface AgentDocFrontmatter {
   app_source?: AgyAppSource;
   forked_from?: string;
   description?: string;
+  artifacts_dir?: string;
+  envelope_hash?: string;
   status?: ThreadStatus;
   relay_mode?: RelayMode;
   max_hops?: number;
@@ -71,6 +73,7 @@ export interface AgentContact {
   hostId?: string;
   filePath: string;
   description: string;
+  artifactsDir?: string;
   status: ThreadStatus;
   appSource?: AgyAppSource;
   forkedFrom?: string;
@@ -270,6 +273,7 @@ export interface AgentPostSettings {
   debounceMs: number;
   externalSyncIntervalSec: number;
   paused: boolean;
+  autoRelayEnabled: boolean;
   defaultAutoRelayMaxHops: number;
   pinRootFolderTop: boolean;
   autoCollapseKeepTurns: number;
@@ -303,6 +307,7 @@ export const DEFAULT_SETTINGS: AgentPostSettings = {
   debounceMs: 1200,
   externalSyncIntervalSec: 120,
   paused: false,
+  autoRelayEnabled: true,
   defaultAutoRelayMaxHops: 4,
   pinRootFolderTop: true,
   autoCollapseKeepTurns: 6,

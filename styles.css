@@ -691,3 +691,44 @@
   padding: 4px 10px;
   font-size: 12px;
 }
+
+/* Hide purely machine-plumbing frontmatter properties in Live Preview & Reading View by default
+   (keeps handle, provider, status, description, host, thread_id, artifacts_dir, updated, aliases, tags visible) */
+.ap-agent-doc:not(.ap-show-internal-props) .metadata-property[data-property-key="type"],
+.ap-agent-doc:not(.ap-show-internal-props) .metadata-property[data-property-key="host_id"],
+.ap-agent-doc:not(.ap-show-internal-props) .metadata-property[data-property-key="origin"],
+.ap-agent-doc:not(.ap-show-internal-props) .metadata-property[data-property-key="app_source"],
+.ap-agent-doc:not(.ap-show-internal-props) .metadata-property[data-property-key="forked_from"],
+.ap-agent-doc:not(.ap-show-internal-props) .metadata-property[data-property-key="relay_mode"],
+.ap-agent-doc:not(.ap-show-internal-props) .metadata-property[data-property-key="max_hops"],
+.ap-agent-doc:not(.ap-show-internal-props) .metadata-property[data-property-key="relay_allow"],
+.ap-agent-doc:not(.ap-show-internal-props) .metadata-property[data-property-key="sync_mode"],
+.ap-agent-doc:not(.ap-show-internal-props) .metadata-property[data-property-key="last_synced_turn"],
+.ap-agent-doc:not(.ap-show-internal-props) .metadata-property[data-property-key="next_turn_seq"],
+.ap-agent-doc:not(.ap-show-internal-props) .metadata-property[data-property-key="envelope_hash"] {
+  display: none;
+}
+
+.ap-agent-doc .metadata-properties-heading {
+  display: flex;
+  align-items: center;
+}
+
+.ap-props-toggle-btn {
+  margin-left: auto;
+  padding: 2px 8px;
+  height: 22px;
+  border-radius: 5px;
+  border: 1px solid var(--background-modifier-border);
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  line-height: 1;
+}
+
+.ap-props-toggle-btn:hover {
+  color: var(--text-normal);
+  background: var(--background-modifier-hover);
+}

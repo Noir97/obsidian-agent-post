@@ -48,6 +48,7 @@ export interface ReplyCommitContext {
   defaultNextTarget: string;
   finalDocStatus: ThreadStatus;
   backfillHost: boolean;
+  envelopeHash?: string;
   device: LocalDeviceConfig;
   destSpec?: DestinationSpec;
   isLastTarget: boolean;
@@ -76,6 +77,7 @@ export class ReplyWriter {
       committedTurnSeq,
       finalDocStatus,
       backfillHost,
+      envelopeHash,
       device,
       destSpec,
       isLastTarget,
@@ -99,6 +101,7 @@ export class ReplyWriter {
           hop: trigger.hop,
           turnId: result.turnId,
           syncCursor: result.syncCursor,
+          envelopeHash,
           newThreadId: result.threadId,
           forkedFrom,
           host: backfillHost ? device.hostName : undefined,
@@ -125,6 +128,7 @@ export class ReplyWriter {
         receiptKey: trigger.receiptKey,
         turnId: result.turnId,
         syncCursor: result.syncCursor,
+        envelopeHash,
         newThreadId: result.threadId,
         forkedFrom,
         host: backfillHost ? device.hostName : undefined,

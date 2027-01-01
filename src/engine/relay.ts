@@ -24,7 +24,11 @@ import {
   formatTimestamp,
   markInlineLineAndEmbed,
 } from "../protocol/formatter";
-import { buildAgentEnvelope } from "../protocol/envelope";
+import {
+  buildAgentEnvelope,
+  computeEnvelopeBootstrapHash,
+  EnvelopeMode,
+} from "../protocol/envelope";
 import { getProviderModel } from "../protocol/providers";
 import { ContactsRegistry } from "../registry/contacts";
 import { t } from "../i18n";
@@ -619,6 +623,36 @@ export class RelayEngine implements RunQuery {
             trigger.kind === "draft-gate";
 
           const isInlineOrDelegation = !isSameThreadDoc && !isSourceRoom;
+          const customArtifactsDir =
+            contact.artifactsDir ||
+            (isSameThreadDoc &&
+            typeof sourceMeta.artifacts_dir === "string" &&
+            sourceMeta.artifacts_dir.trim()
+              ? sourceMeta.artifacts_dir.trim().replace(/^\/+|\/+$/g, "")
+              : undefined);
+          const effectiveArtifactsDir =
+            customArtifactsDir ||
+            (settings.artifactsFolder
+              ? `${settings.artifactsFolder.replace(/\/+$/, "")}/${contact.handle}`
+              : undefined);
+
+          const expectedEnvelopeHash =
+            computeEnvelopeBootstrapHash(effectiveArtifactsDir);
+          const envelopeMode: EnvelopeMode = isSameThreadDoc
+            ? !forkSeedContext &&
+              trigger.senderHandle === "@me" &&
+              (trigger.hop ?? 0) === 0 &&
+              sourceMeta.envelope_hash === expectedEnvelopeHash
+              ? "lean"
+              : "bootstrap"
+            : isSourceRoom
+              ? "room"
+              : "inline";
+
+          const roomParticipants =
+            isSourceRoom && Array.isArray(sourceMeta.participants)
+              ? sourceMeta.participants.map((p) => String(p))
+              : undefined;
 
           const envelope = buildAgentEnvelope({
             userPrompt: trigger.prompt,
@@ -630,15 +664,15 @@ export class RelayEngine implements RunQuery {
             hydratedNotes,
             contactsRoster: this.contacts.listAll(false),
             isInlineMention: isInlineOrDelegation,
+            mode: envelopeMode,
+            roomParticipants,
             hop: trigger.hop,
             maxHops:
               typeof sourceMeta.max_hops === "number"
                 ? sourceMeta.max_hops
                 : settings.defaultAutoRelayMaxHops,
             forkSeedContext,
-            artifactsDir: settings.artifactsFolder
-              ? `${settings.artifactsFolder.replace(/\/+$/, "")}/${contact.handle}`
-              : undefined,
+            artifactsDir: effectiveArtifactsDir,
           });
 
           const permissionMode =
@@ -689,7 +723,9 @@ export class RelayEngine implements RunQuery {
               )
           );
 
-          const relayMode = sourceMeta.relay_mode ?? "human-gated";
+          const relayMode =
+            sourceMeta.relay_mode ??
+            (settings.autoRelayEnabled !== false ? "auto-bounded" : "human-gated");
           const maxHops =
             typeof sourceMeta.max_hops === "number"
               ? sourceMeta.max_hops
@@ -747,6 +783,7 @@ export class RelayEngine implements RunQuery {
             defaultNextTarget,
             finalDocStatus,
             backfillHost,
+            envelopeHash: isSameThreadDoc ? expectedEnvelopeHash : undefined,
             device,
             destSpec,
             isLastTarget: tIdx === ownedTargets.length - 1,

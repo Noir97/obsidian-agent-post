@@ -138,6 +138,8 @@ const ZH = {
   "history.expandAll": "全部展开",
   "history.expandedSummary": "已展开全部 {n} 轮历史对话",
   "history.collapseOlder": "收起旧对话",
+  "props.showInternal": "内部字段 ({n})",
+  "props.hideInternal": "收起内部字段",
 
   // Modals
   "modal.quickTitle": "新建或绑定 Agent",
@@ -255,6 +257,8 @@ const ZH = {
   "settings.hiddenCommentsDesc": "在普通笔记中写入 Obsidian 隐藏批注并保存后自动触发（受防抖与幂等账本保护）",
   "settings.syncIntervalName": "外部会话增量同步间隔（秒）",
   "settings.syncIntervalDesc": "定时从已绑定的外部会话拉取新消息追加到文档（0 表示关闭自动轮询）",
+  "settings.autoRelayName": "跨 Agent 自动接力（全局）",
+  "settings.autoRelayDesc": "默认开启：当 Agent 在回复中委派其他 @Agent（- [ ] @Handle ...）时自动接力执行，内置防死循环保护；关闭则需手动勾选放行",
 } as const;
 
 export type MessageKey = keyof typeof ZH;
@@ -382,6 +386,8 @@ const EN: Record<MessageKey, string> = {
   "history.expandAll": "Expand all",
   "history.expandedSummary": "Showing all {n} turns",
   "history.collapseOlder": "Collapse older",
+  "props.showInternal": "Internal ({n})",
+  "props.hideInternal": "Hide internal",
 
   // Modals
   "modal.quickTitle": "New or Bind Agent",
@@ -499,6 +505,8 @@ const EN: Record<MessageKey, string> = {
   "settings.hiddenCommentsDesc": "Auto-triggers when saving a note with a hidden comment mention (debounced & idempotent)",
   "settings.syncIntervalName": "External Thread Sync Interval (seconds)",
   "settings.syncIntervalDesc": "Periodically pulls new messages from bound external sessions (0 disables polling)",
+  "settings.autoRelayName": "Auto Cross-Agent Relay (Global)",
+  "settings.autoRelayDesc": "Enabled by default: automatically relays `- [ ] @Handle ...` delegations with built-in loop protection; disable to require manual checkbox approval",
 };
 
 export function setUiLocalePreference(pref: LocalePreference): void {

@@ -66,6 +66,7 @@ export interface NewThreadTemplateOptions {
   origin?: "obsidian" | "external";
   appSource?: AgyAppSource;
   description?: string;
+  artifactsDir?: string;
   aliases?: string[];
   syncMode?: SyncMode;
   relayMode?: RelayMode;
@@ -76,7 +77,8 @@ export interface NewThreadTemplateOptions {
 }
 
 /**
- * Creates a clean, human-readable Append-Only Thread Markdown file.
+ * Creates a clean, human-readable Append-Only Thread Markdown file
+ * with slim frontmatter (omitting default/empty internal fields to keep YAML tidy).
  */
 export function renderNewThreadDocument(opts: NewThreadTemplateOptions): string {
   const ts = opts.timestamp ?? formatTimestamp();
@@ -98,23 +100,32 @@ export function renderNewThreadDocument(opts: NewThreadTemplateOptions): string 
   const fm: AgentDocFrontmatter = {
     type: "agent-thread",
     handle: opts.handle,
-    aliases: opts.aliases ?? [],
     provider: opts.provider,
-    thread_id: opts.threadId ?? "",
+    status: "idle",
+    description: opts.description?.trim() ? opts.description.trim() : undefined,
+    artifacts_dir: opts.artifactsDir?.trim()
+      ? opts.artifactsDir.trim().replace(/^\/+|\/+$/g, "")
+      : undefined,
+    aliases: opts.aliases && opts.aliases.length > 0 ? opts.aliases : undefined,
     host: opts.host || undefined,
     host_id: opts.hostId || undefined,
-    origin: opts.origin ?? "obsidian",
-    app_source: opts.provider === "agy" ? opts.appSource ?? "cli" : undefined,
-    description: opts.description ?? "",
-    status: "idle",
-    relay_mode: opts.relayMode ?? "human-gated",
-    max_hops: opts.maxHops ?? 4,
-    relay_allow: [],
-    sync_mode: opts.syncMode ?? "append_from_now",
-    last_synced_turn: opts.lastSyncedTurn ?? "",
+    thread_id: opts.threadId || undefined,
+    app_source:
+      opts.provider === "agy" && opts.appSource === "desktop-app"
+        ? "desktop-app"
+        : undefined,
+    relay_mode: opts.relayMode || undefined,
+    max_hops:
+      typeof opts.maxHops === "number" && opts.maxHops !== 4
+        ? opts.maxHops
+        : undefined,
+    sync_mode:
+      opts.syncMode && opts.syncMode !== "append_from_now"
+        ? opts.syncMode
+        : undefined,
+    last_synced_turn: opts.lastSyncedTurn || undefined,
     next_turn_seq: seq,
     updated: ts,
-    tags: ["agent-thread", `agent/${opts.provider}`],
   };
 
   const parts = [serializeFrontmatter(fm)];
@@ -137,12 +148,13 @@ export function renderNewRoomDocument(opts: {
     type: "agent-room",
     participants: opts.participants,
     status: "idle",
-    relay_mode: opts.relayMode ?? "human-gated",
-    max_hops: opts.maxHops ?? 4,
-    relay_allow: opts.participants,
+    relay_mode: opts.relayMode || undefined,
+    max_hops:
+      typeof opts.maxHops === "number" && opts.maxHops !== 4
+        ? opts.maxHops
+        : undefined,
     next_turn_seq: 1,
     updated: ts,
-    tags: ["agent-room"],
   };
   const sendTargets = opts.participants.map((p) => `@${p}`).join(" ");
   return (
@@ -268,6 +280,7 @@ function buildThreadFrontmatterPatch(opts: {
   newThreadId?: string;
   forkedFrom?: string;
   syncCursor?: string;
+  envelopeHash?: string;
   host?: string;
   hostId?: string;
 }): Partial<AgentDocFrontmatter> {
@@ -290,6 +303,9 @@ function buildThreadFrontmatterPatch(opts: {
   // Only advance `last_synced_turn` when given a verified incremental syncCursor
   if (opts.syncCursor) {
     fmPatch.last_synced_turn = opts.syncCursor;
+  }
+  if (opts.envelopeHash && opts.existingData.envelope_hash !== opts.envelopeHash) {
+    fmPatch.envelope_hash = opts.envelopeHash;
   }
   if (opts.host && !opts.existingData.host) {
     fmPatch.host = opts.host;
@@ -390,6 +406,7 @@ export interface AppendAssistantTurnOptions {
   hop?: number;
   turnId?: string;
   syncCursor?: string;
+  envelopeHash?: string;
   newThreadId?: string;
   forkedFrom?: string;
   host?: string;
@@ -437,6 +454,7 @@ export function appendAssistantTurn(
     newThreadId: opts.newThreadId,
     forkedFrom: opts.forkedFrom,
     syncCursor: opts.syncCursor,
+    envelopeHash: opts.envelopeHash,
     host: opts.host,
     hostId: opts.hostId,
   });
@@ -480,6 +498,7 @@ export interface AppendTurnPairOptions {
   receiptKey?: string;
   turnId?: string;
   syncCursor?: string;
+  envelopeHash?: string;
   newThreadId?: string;
   forkedFrom?: string;
   host?: string;
@@ -550,6 +569,7 @@ export function appendTurnPair(
     newThreadId: opts.newThreadId,
     forkedFrom: opts.forkedFrom,
     syncCursor: opts.syncCursor,
+    envelopeHash: opts.envelopeHash,
     host: opts.host,
     hostId: opts.hostId,
   });

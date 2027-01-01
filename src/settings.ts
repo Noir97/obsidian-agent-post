@@ -420,6 +420,18 @@ export class AgentPostSettingTab extends PluginSettingTab {
           })
       );
 
+    new Setting(containerEl)
+      .setName(t("settings.autoRelayName"))
+      .setDesc(t("settings.autoRelayDesc"))
+      .addToggle((toggle) =>
+        toggle
+          .setValue(this.plugin.settings.autoRelayEnabled !== false)
+          .onChange(async (val) => {
+            this.plugin.settings.autoRelayEnabled = val;
+            await this.plugin.saveSettings();
+          })
+      );
+
     if (!isMobile) {
       new Setting(containerEl)
         .setName(t("settings.syncIntervalName"))

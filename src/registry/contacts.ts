@@ -222,6 +222,10 @@ export class ContactsRegistry {
       filePath,
       description:
         typeof data.description === "string" ? data.description.trim() : "",
+      artifactsDir:
+        typeof data.artifacts_dir === "string" && data.artifacts_dir.trim()
+          ? data.artifacts_dir.trim().replace(/^\/+|\/+$/g, "")
+          : undefined,
       status,
       appSource:
         data.app_source === "desktop-app" || data.app_source === "cli"

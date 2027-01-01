@@ -25,6 +25,10 @@ import {
   renderNewRoomDocument,
   renderNewThreadDocument,
 } from "../src/protocol/formatter";
+import {
+  buildAgentEnvelope,
+  computeEnvelopeBootstrapHash,
+} from "../src/protocol/envelope";
 import { splitFrontmatter, updateFrontmatter } from "../src/protocol/frontmatter";
 import { scanTriggers } from "../src/protocol/markdown";
 import {
@@ -589,5 +593,101 @@ describe("Architecture Invariants (P0 & P1 Astra Audit)", () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it("v0.7.1: sends compact bootstrap once (with custom artifacts_dir), then pure zero-boilerplate prompt on follow-up turns, and slims frontmatter", async () => {
+    const vault = new FaultInjectableVault();
+    const fp = "Agent Post/Threads/ProdWatch.md";
+    const initialDoc = renderNewThreadDocument({
+      handle: "ProdWatch",
+      provider: "codex",
+      threadId: "thr_pw",
+      artifactsDir: "PaiWork/生产巡检与排障",
+    });
+
+    // Slim frontmatter omits noisy defaults (origin, relay_mode, max_hops, relay_allow, sync_mode, tags)
+    expect(initialDoc).not.toContain("origin:");
+    expect(initialDoc).not.toContain("relay_mode:");
+    expect(initialDoc).not.toContain("max_hops:");
+    expect(initialDoc).not.toContain("relay_allow:");
+    expect(initialDoc).not.toContain("tags:");
+    expect(initialDoc).toContain("artifacts_dir: PaiWork/生产巡检与排障");
+
+    await vault.create(
+      fp,
+      initialDoc
+        .replace("## @me\n\n\n", "## @me\n\n排查一下今天的错误\n\n")
+        .replace("- [ ] 发送给 @ProdWatch", "- [x] 发送给 @ProdWatch")
+    );
+    await vault.create(
+      "Agent Post/Threads/UnrelatedAgent.md",
+      renderNewThreadDocument({
+        handle: "UnrelatedAgent",
+        provider: "agy",
+        description: "Should never pollute 1-on-1 prompts",
+      })
+    );
+
+    const contacts = new ContactsRegistry();
+    await contacts.rebuildFromVault(vault);
+
+    const prompts: string[] = [];
+    const codex: AgentAdapter = {
+      id: "codex",
+      detectRuntime: async () => ({ provider: "codex", available: true }),
+      listExternalThreads: async () => [],
+      fetchExternalTurns: async () => [],
+      sendTurn: async (req) => {
+        prompts.push(req.prompt);
+        return {
+          threadId: "thr_pw",
+          replyText: `Reply #${prompts.length}`,
+          durationMs: 100,
+          toolsUsed: [],
+        };
+      },
+    };
+
+    const relay = new RelayEngine(
+      vault,
+      contacts,
+      new ReceiptStore(),
+      { codex },
+      () => DEFAULT_SETTINGS
+    );
+
+    // Turn 1: compact bootstrap with custom artifacts_dir, ZERO unrelated peer roster!
+    expect(await relay.processFile(fp)).toBe(1);
+    expect(prompts[0]).toContain("PaiWork/生产巡检与排障/");
+    expect(prompts[0]).not.toContain("UnrelatedAgent");
+
+    const afterTurn1 = await vault.read(fp);
+    expect(splitFrontmatter(afterTurn1).data.envelope_hash).toBe(
+      computeEnvelopeBootstrapHash("PaiWork/生产巡检与排障")
+    );
+
+    // Turn 2: regular follow-up sends ONLY bare user text ("解释下") — zero boilerplate!
+    await vault.modify(
+      fp,
+      afterTurn1
+        .replace("## @me\n\n\n", "## @me\n\n解释下\n\n")
+        .replace("- [ ] 发送给 @ProdWatch", "- [x] 发送给 @ProdWatch")
+    );
+    expect(await relay.processFile(fp)).toBe(1);
+    expect(prompts[1]).toBe("解释下");
+
+    // Room mode includes ONLY Room participants, never unrelated vault agents
+    const roomEnv = buildAgentEnvelope({
+      userPrompt: "讨论方案",
+      senderHandle: "@me",
+      targetHandle: "ProdWatch",
+      sourcePath: "Agent Post/Rooms/Dev.md",
+      hydratedNotes: [],
+      contactsRoster: contacts.listAll(false),
+      isInlineMention: false,
+      mode: "room",
+      roomParticipants: ["ProdWatch"],
+    });
+    expect(roomEnv).not.toContain("UnrelatedAgent");
   });
 });
