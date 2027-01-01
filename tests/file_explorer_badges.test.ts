@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildFolderBadgePills,
+  pinRootFolderFirst,
   resolveThreadBadgeSpec,
 } from "../src/ui/fileExplorerBadges";
 
@@ -103,5 +104,34 @@ describe("File Explorer status badges", () => {
     expect(active.tooltip).toContain("1 运行中");
     expect(active.tooltip).toContain("2 未读");
     expect(active.tooltip).toContain("1 待放行");
+  });
+
+  it("moves configured rootFolder to index 0 for native File Explorer sort without mutating input", () => {
+    const original = [
+      { file: { path: "方法论" } },
+      { file: { path: "每日认知拓展" } },
+      { file: { path: "Agent Post" } },
+      { file: { path: "Daily Notes" } },
+    ];
+
+    const pinned = pinRootFolderFirst(original, "Agent Post", true);
+    expect(pinned.map((x) => x.file.path)).toEqual([
+      "Agent Post",
+      "方法论",
+      "每日认知拓展",
+      "Daily Notes",
+    ]);
+    // Input array stays untouched
+    expect(original.map((x) => x.file.path)).toEqual([
+      "方法论",
+      "每日认知拓展",
+      "Agent Post",
+      "Daily Notes",
+    ]);
+
+    // Disabled or already first or missing -> unchanged order
+    expect(pinRootFolderFirst(original, "Agent Post", false)).toBe(original);
+    expect(pinRootFolderFirst(pinned, "Agent Post", true)).toBe(pinned);
+    expect(pinRootFolderFirst(original, "NonExistent", true)).toBe(original);
   });
 });

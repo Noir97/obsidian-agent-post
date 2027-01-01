@@ -37,6 +37,43 @@ export interface FolderBadgePill {
   label: string;
 }
 
+export interface FileExplorerSortItemLike {
+  file?: { path?: string };
+}
+
+interface FileExplorerFolderLike {
+  path?: string;
+  isRoot?: () => boolean;
+}
+
+interface FileExplorerViewLike {
+  containerEl: HTMLElement;
+  ready?: boolean;
+  getSortedFolderItems?: (
+    folder: FileExplorerFolderLike
+  ) => FileExplorerSortItemLike[];
+  sort?: () => void;
+  requestSort?: () => void;
+}
+
+/**
+ * Pure helper that moves the configured Agent Post root folder to index 0
+ * in the File Explorer's root-level sorted item list without mutating the input.
+ */
+export function pinRootFolderFirst<T extends FileExplorerSortItemLike>(
+  items: T[],
+  rootFolder: string,
+  enabled: boolean
+): T[] {
+  if (!enabled || !rootFolder || items.length <= 1) return items;
+  const idx = items.findIndex((item) => item?.file?.path === rootFolder);
+  if (idx <= 0) return items;
+  const next = items.slice();
+  const [pinned] = next.splice(idx, 1);
+  next.unshift(pinned);
+  return next;
+}
+
 const VALID_STATUSES = new Set<ThreadStatus>([
   "draft",
   "queued",
@@ -210,6 +247,14 @@ export function buildFolderBadgePills(
  */
 export class FileExplorerStatusDecorator {
   private observers = new Map<HTMLElement, MutationObserver>();
+  private patchedExplorers = new Map<
+    FileExplorerViewLike,
+    {
+      hadOwn: boolean;
+      original: NonNullable<FileExplorerViewLike["getSortedFolderItems"]>;
+    }
+  >();
+  private lastPinSig: string | null = null;
   private rafId: number | null = null;
   private destroyed = false;
 
@@ -233,9 +278,10 @@ export class FileExplorerStatusDecorator {
 
   refresh(): void {
     if (this.destroyed) return;
+    const settings = this.getSettings();
+    this.syncPinnedRootFolder(settings);
     this.attachObserversToExplorerLeaves();
 
-    const settings = this.getSettings();
     const { fileSpecs, folderCounts, totalAttention } = this.collectStatusSnapshot(settings);
 
     const leaves = this.app.workspace.getLeavesOfType("file-explorer");
@@ -259,7 +305,9 @@ export class FileExplorerStatusDecorator {
       }
 
       // 2. Decorate parent folders (Threads / Rooms / Agent Post) with rollup badges
-      //    and optionally pin the Agent Post root folder to the top of the File Explorer.
+      //    and apply a subtle divider under the pinned Agent Post root folder.
+      //    NOTE: Actual top-pinning is done via File Explorer's native getSortedFolderItems
+      //    hook (never CSS flex/order, which breaks Obsidian's virtualized tree layout).
       const folderTitles = root.querySelectorAll<HTMLElement>(
         ".nav-folder-title[data-path]"
       );
@@ -274,18 +322,13 @@ export class FileExplorerStatusDecorator {
         }
 
         const folderItem = folderEl.parentElement;
-        const listParent = folderItem?.parentElement;
-        if (folderItem && listParent) {
-          const shouldPin =
+        if (folderItem) {
+          const shouldMarkPinned =
             settings.pinRootFolderTop && path === settings.rootFolder;
-          if (shouldPin) {
+          if (shouldMarkPinned) {
             folderItem.classList.add("ap-pinned-root-folder");
-            listParent.classList.add("ap-pinned-root-parent");
           } else if (folderItem.classList.contains("ap-pinned-root-folder")) {
             folderItem.classList.remove("ap-pinned-root-folder");
-            if (!listParent.querySelector(":scope > .ap-pinned-root-folder")) {
-              listParent.classList.remove("ap-pinned-root-parent");
-            }
           }
         }
       }
@@ -302,6 +345,27 @@ export class FileExplorerStatusDecorator {
       obs.disconnect();
     }
     this.observers.clear();
+
+    for (const [view, saved] of this.patchedExplorers.entries()) {
+      try {
+        if (saved.hadOwn) {
+          view.getSortedFolderItems = saved.original;
+        } else {
+          delete view.getSortedFolderItems;
+        }
+        if (view.containerEl?.isConnected) {
+          if (view.ready && typeof view.sort === "function") {
+            view.sort();
+          } else {
+            view.requestSort?.();
+          }
+        }
+      } catch {
+        // Ignore teardown errors on detached views
+      }
+    }
+    this.patchedExplorers.clear();
+    this.lastPinSig = null;
 
     const leaves = this.app.workspace.getLeavesOfType("file-explorer");
     for (const leaf of leaves) {
@@ -326,6 +390,69 @@ export class FileExplorerStatusDecorator {
         el.classList.remove("ap-pinned-root-parent");
       }
     }
+  }
+
+  /**
+   * Patches Obsidian's File Explorer `getSortedFolderItems` method so that the
+   * Agent Post root folder is genuinely placed at index 0 in Obsidian's internal
+   * virtualized tree (`infinityScroll.rootEl.vChildren`), avoiding any CSS
+   * `display: flex` / `order` mismatch that can cause child folders to render blank.
+   */
+  private syncPinnedRootFolder(settings: AgentPostSettings): void {
+    const pinSig = `${settings.pinRootFolderTop ? "1" : "0"}|${settings.rootFolder}`;
+    const pinConfigChanged = this.lastPinSig !== null && this.lastPinSig !== pinSig;
+    const activeViews = new Set<FileExplorerViewLike>();
+
+    const leaves = this.app.workspace.getLeavesOfType("file-explorer");
+    for (const leaf of leaves) {
+      const view = leaf.view as unknown as FileExplorerViewLike;
+      if (!view || typeof view.getSortedFolderItems !== "function") continue;
+      activeViews.add(view);
+
+      let newlyPatched = false;
+      if (!this.patchedExplorers.has(view)) {
+        const original = view.getSortedFolderItems;
+        const hadOwn = Object.prototype.hasOwnProperty.call(
+          view,
+          "getSortedFolderItems"
+        );
+        this.patchedExplorers.set(view, { hadOwn, original });
+        view.getSortedFolderItems = (folder: FileExplorerFolderLike) => {
+          const items = original.call(view, folder);
+          const isRoot =
+            typeof folder?.isRoot === "function"
+              ? folder.isRoot()
+              : folder?.path === "" || folder?.path === "/";
+          if (!isRoot) return items;
+          const current = this.getSettings();
+          return pinRootFolderFirst(
+            items,
+            current.rootFolder,
+            current.pinRootFolderTop
+          );
+        };
+        newlyPatched = true;
+      }
+
+      if (newlyPatched || pinConfigChanged) {
+        try {
+          if (view.ready && typeof view.sort === "function") {
+            view.sort();
+          } else {
+            view.requestSort?.();
+          }
+        } catch {
+          // Ignore transient sort errors during workspace initialization
+        }
+      }
+    }
+
+    for (const view of Array.from(this.patchedExplorers.keys())) {
+      if (!activeViews.has(view) || !view.containerEl?.isConnected) {
+        this.patchedExplorers.delete(view);
+      }
+    }
+    this.lastPinSig = pinSig;
   }
 
   private attachObserversToExplorerLeaves(): void {

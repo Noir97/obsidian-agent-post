@@ -550,7 +550,9 @@ export class AgyAdapter implements AgentAdapter {
       request.signal.addEventListener("abort", onAbort, { once: true });
     }
 
-    try {
+    const openSessionOnWorker = async (
+      sessionToResume: string
+    ): Promise<{ worker: WarmRpcWorker; reused: boolean }> => {
       const acquired = await this.acpPool.acquire({
         poolKey,
         command: bin,
@@ -574,11 +576,11 @@ export class AgyAdapter implements AgentAdapter {
       worker = acquired.worker;
       attachTurnHandlers(worker);
 
-      if (request.threadId) {
+      if (sessionToResume) {
         const resumed = await callRpc(
           "session/resume",
           {
-            sessionId: request.threadId,
+            sessionId: sessionToResume,
             cwd: request.cwd,
             mcpServers: [],
           },
@@ -587,7 +589,7 @@ export class AgyAdapter implements AgentAdapter {
         activeSessionId =
           typeof resumed.sessionId === "string" && resumed.sessionId
             ? resumed.sessionId
-            : request.threadId;
+            : sessionToResume;
       } else {
         const created = await callRpc(
           "session/new",
@@ -617,10 +619,16 @@ export class AgyAdapter implements AgentAdapter {
           // Non-fatal: continue with default model if requested model is unavailable
         }
       }
+      return { worker: acquired.worker, reused: acquired.reused };
+    };
+
+    try {
+      const opened = await openSessionOnWorker(request.threadId ?? "");
+      worker = opened.worker;
 
       request.onProgress?.({
         stage: "thinking",
-        message: acquired.reused
+        message: opened.reused
           ? "Antigravity 思考中（复用常驻会话）..."
           : "Antigravity 思考中...",
       });
@@ -687,26 +695,26 @@ export class AgyAdapter implements AgentAdapter {
 
         // Guard against Antigravity cold-start model-catalog race (`unknown model key MODEL_PLACEHOLDER_...`)
         // which ACP surfaces as a normal text chunk instead of an RPC error.
+        // Discard the cold worker and re-open the session on a fresh ACP process so
+        // the backend reloads its model catalog cleanly.
         if (isTransientAgyExecutorError(replyText)) {
           if (executorRetryCount < 2 && !request.signal?.aborted) {
             executorRetryCount++;
             const delayMs = executorRetryCount === 1 ? 1800 : 3000;
             request.onProgress?.({
               stage: "starting",
-              message: `Antigravity 模型表冷启动中，${(delayMs / 1000).toFixed(1)}s 后自动重试 (${executorRetryCount}/2)...`,
+              message: `Antigravity 模型表冷启动中，${(delayMs / 1000).toFixed(1)}s 后重启常驻进程自动重试 (${executorRetryCount}/2)...`,
             });
-            await new Promise((r) => setTimeout(r, delayMs));
-            if (request.model) {
-              try {
-                await callRpc(
-                  "session/set_model",
-                  { sessionId: activeSessionId, modelId: request.model },
-                  10_000
-                );
-              } catch {
-                // ignore
-              }
+            if (worker) {
+              this.acpPool.discard(worker);
+              worker = null;
             }
+            await new Promise((r) => setTimeout(r, delayMs));
+            if (request.signal?.aborted) {
+              throw new Error("已手动取消执行");
+            }
+            const reopened = await openSessionOnWorker(activeSessionId);
+            worker = reopened.worker;
             continue;
           }
           throw new Error(

@@ -551,15 +551,10 @@
   background: rgba(239, 68, 68, 0.22);
 }
 
-/* Pin Agent Post root folder cleanly to the top of the File Explorer */
-.ap-pinned-root-parent {
-  display: flex !important;
-  flex-direction: column;
-}
-
-.ap-pinned-root-parent > .ap-pinned-root-folder {
-  order: -10;
-  margin-bottom: 6px;
+/* Visual divider under the pinned Agent Post root folder.
+   Real top-pinning order is managed via File Explorer's native sort hook
+   (never CSS flex/order, which breaks Obsidian's virtualized tree math). */
+.ap-pinned-root-folder {
   padding-bottom: 6px;
   border-bottom: 1px solid var(--background-modifier-border);
 }
