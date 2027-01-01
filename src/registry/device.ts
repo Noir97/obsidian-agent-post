@@ -134,6 +134,7 @@ export function loadLocalDeviceConfig(
       return fallback;
     }
     const parsed = JSON.parse(raw) as Partial<LocalDeviceConfig>;
+    const persistedRole = parsed.role === "client" ? "client" : "runner";
     const merged: LocalDeviceConfig = {
       hostId:
         typeof parsed.hostId === "string" && parsed.hostId.trim()
@@ -143,11 +144,7 @@ export function loadLocalDeviceConfig(
         typeof parsed.hostName === "string" && parsed.hostName.trim()
           ? parsed.hostName.trim()
           : fallback.hostName,
-      role: hints?.isMobile
-        ? "client"
-        : parsed.role === "client"
-          ? "client"
-          : "runner",
+      role: persistedRole,
       codexPath:
         typeof parsed.codexPath === "string"
           ? parsed.codexPath
@@ -165,8 +162,11 @@ export function loadLocalDeviceConfig(
           ? parsed.workbuddyPath
           : legacyOverrides?.workbuddyPath ?? "",
     };
-    saveLocalDeviceConfig(merged);
-    return merged;
+    // Never overwrite Desktop `localStorage` role when Obsidian runs in Mobile / `dev:mobile` mode.
+    if (!hints?.isMobile) {
+      saveLocalDeviceConfig(merged);
+    }
+    return hints?.isMobile ? { ...merged, role: "client" } : merged;
   } catch {
     return fallback;
   }

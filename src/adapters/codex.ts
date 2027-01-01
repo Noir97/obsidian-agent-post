@@ -742,10 +742,11 @@ export class CodexAdapter implements AgentAdapter {
         message: "Codex 已完成回复",
       });
 
+      const rolloutTurnId = await this.getLatestRolloutTurnId(activeThreadId);
       return {
         threadId: activeThreadId,
         replyText,
-        turnId: lastTurnId ?? (activeTurnId || undefined),
+        turnId: rolloutTurnId ?? lastTurnId ?? (activeTurnId || undefined),
         durationMs: Date.now() - startedAt,
         toolsUsed,
       };
@@ -942,9 +943,11 @@ export class CodexAdapter implements AgentAdapter {
               stage: "done",
               message: "Codex 桌面端已完成回复",
             });
+            const rolloutTurnId = await this.getLatestRolloutTurnId(threadId);
             return {
               threadId,
               replyText,
+              turnId: rolloutTurnId,
               durationMs: Date.now() - startedAt,
               toolsUsed,
             };
@@ -954,6 +957,43 @@ export class CodexAdapter implements AgentAdapter {
     } finally {
       done = true;
     }
+  }
+
+  /**
+   * Finds the `codex_line_<N>` cursor of the most recent user/assistant message
+   * in the thread's `rollout.jsonl` so `last_synced_turn` advances cleanly after
+   * `sendTurn` / `codex queue` and external sync never replays intermediate commentary
+   * out of order below the final reply.
+   */
+  private async getLatestRolloutTurnId(
+    threadId: string
+  ): Promise<string | undefined> {
+    if (!threadId) return undefined;
+    try {
+      const rolloutPath = await this.resolveRolloutPath(threadId);
+      if (!rolloutPath || !fs.existsSync(rolloutPath)) return undefined;
+      const lines = fs.readFileSync(rolloutPath, "utf8").split(/\r?\n/);
+      for (let i = lines.length - 1; i >= 0; i--) {
+        const line = lines[i].trim();
+        if (!line || !line.includes('"response_item"')) continue;
+        try {
+          const obj = JSON.parse(line) as Record<string, unknown>;
+          if (obj.type !== "response_item") continue;
+          const payload = obj.payload as Record<string, unknown> | undefined;
+          if (
+            payload?.type === "message" &&
+            (payload.role === "assistant" || payload.role === "user")
+          ) {
+            return `codex_line_${i}`;
+          }
+        } catch {
+          // ignore malformed line
+        }
+      }
+    } catch {
+      // ignore read errors
+    }
+    return undefined;
   }
 }
 

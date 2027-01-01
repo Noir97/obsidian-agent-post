@@ -9,6 +9,7 @@ import {
   createDefaultLocalDeviceConfig,
   evaluateHostOwnership,
   getPlatformLabel,
+  loadLocalDeviceConfig,
 } from "../src/registry/device";
 import {
   classifyExternalUpdateScrollAction,
@@ -322,5 +323,42 @@ describe("v0.5.0 Mobile Client Dual-Mode Compatibility", () => {
     registerObsidianLanguageProvider(() => "zh-CN");
     expect(detectObsidianLocale()).toBe("zh");
     registerObsidianLanguageProvider(() => null);
+  });
+
+  it("never overwrites saved Desktop runner role in localStorage when loading in Mobile mode", () => {
+    const store = new Map<string, string>();
+    store.set(
+      "agent-post:device-config:v1",
+      JSON.stringify({
+        hostId: "mac-6a4c5afc",
+        hostName: "My-MacBook",
+        role: "runner",
+        codexPath: "",
+        agyPath: "",
+        claudePath: "",
+        workbuddyPath: "",
+      })
+    );
+    const prevWindow = (globalThis as Record<string, unknown>).window;
+    (globalThis as Record<string, unknown>).window = {
+      localStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => store.set(k, v),
+      },
+    };
+    try {
+      const mobileCfg = loadLocalDeviceConfig(undefined, {
+        isMobile: true,
+        isIos: true,
+      });
+      expect(mobileCfg.role).toBe("client");
+      // Persisted Desktop runner role in localStorage MUST stay "runner"!
+      const persisted = JSON.parse(
+        store.get("agent-post:device-config:v1") ?? "{}"
+      );
+      expect(persisted.role).toBe("runner");
+    } finally {
+      (globalThis as Record<string, unknown>).window = prevWindow;
+    }
   });
 });
