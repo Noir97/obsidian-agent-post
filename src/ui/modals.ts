@@ -15,6 +15,18 @@ import {
 } from "../types";
 import { t } from "../i18n";
 import { normalizeHandle, validateHandle } from "../protocol/markdown";
+import { ALL_PROVIDER_IDS, PROVIDER_CATALOG } from "../protocol/providers";
+
+function formatExternalBadge(item: ExternalThreadSummary): string {
+  if (item.provider === "agy") {
+    return item.appSource === "desktop-app" ? "AGY App" : "AGY CLI";
+  }
+  return PROVIDER_CATALOG[item.provider].shortBadge;
+}
+
+function externalThreadKey(item: Pick<ExternalThreadSummary, "provider" | "externalId">): string {
+  return `${item.provider}:${item.externalId}`;
+}
 
 export interface NewAgentModalResult {
   handle: string;
@@ -60,17 +72,14 @@ export class NewNamedAgentModal extends Modal {
 
     new Setting(contentEl)
       .setName(t("modal.provider"))
-      .addDropdown((d) =>
-        d
-          .addOption("codex", "Codex")
-          .addOption("agy", "Antigravity (agy)")
-          .addOption("claude", "Claude Code (claude)")
-          .addOption("workbuddy", "WorkBuddy / CodeBuddy")
-          .setValue(this.provider)
-          .onChange((v) => {
-            this.provider = v as ProviderId;
-          })
-      );
+      .addDropdown((d) => {
+        for (const pid of ALL_PROVIDER_IDS) {
+          d.addOption(pid, PROVIDER_CATALOG[pid].dropdownLabel);
+        }
+        return d.setValue(this.provider).onChange((v) => {
+          this.provider = v as ProviderId;
+        });
+      });
 
     if (this.hostOptions.length > 0) {
       new Setting(contentEl)
@@ -163,16 +172,7 @@ export class ExternalThreadPickerModal extends FuzzySuggestModal<ExternalThreadS
     el.addClass("ap-picker-item");
     const top = el.createDiv({ cls: "ap-suggest-top" });
     top.createSpan({
-      text:
-        item.provider === "codex"
-          ? "Codex"
-          : item.provider === "claude"
-            ? "Claude"
-            : item.provider === "workbuddy"
-              ? "WorkBuddy"
-              : item.appSource === "desktop-app"
-                ? "AGY App"
-                : "AGY CLI",
+      text: formatExternalBadge(item),
       cls: `ap-badge ap-badge-${item.provider}`,
     });
     top.createSpan({ text: item.title, cls: "ap-picker-title" });
@@ -312,14 +312,7 @@ export class ContactPickerModal extends FuzzySuggestModal<AgentContact> {
     const top = el.createDiv({ cls: "ap-suggest-top" });
     top.createSpan({ text: `@${c.handle}`, cls: "ap-suggest-handle" });
     top.createSpan({
-      text:
-        c.provider === "codex"
-          ? "Codex"
-          : c.provider === "agy"
-            ? "AGY"
-            : c.provider === "claude"
-              ? "Claude"
-              : "WorkBuddy",
+      text: PROVIDER_CATALOG[c.provider].shortBadge,
       cls: `ap-badge ap-badge-${c.provider}`,
     });
     if (c.description) {
@@ -543,7 +536,10 @@ export class BatchImportThreadsModal extends Modal {
     // Pre-generate collision-free default @handles for every unbound thread
     const taken = new Set(existingHandles);
     for (const t of threads) {
-      if (existingThreadMap.has(t.externalId)) continue;
+      const tKey = externalThreadKey(t);
+      if (existingThreadMap.has(tKey) || existingThreadMap.has(t.externalId)) {
+        continue;
+      }
       const base = suggestHandleFromTitle(t.title);
       let candidate = base;
       let idx = 2;
@@ -551,7 +547,7 @@ export class BatchImportThreadsModal extends Modal {
         candidate = `${base}_${idx++}`;
       }
       taken.add(candidate.toLowerCase());
-      this.handleDrafts.set(t.externalId, candidate);
+      this.handleDrafts.set(tKey, candidate);
     }
   }
 
@@ -605,7 +601,7 @@ export class BatchImportThreadsModal extends Modal {
       const cutoff = Date.now() - 24 * 60 * 60 * 1000;
       this.selectedIds.clear();
       for (const t of this.getFilteredUnbound()) {
-        if (t.updatedAt >= cutoff) this.selectedIds.add(t.externalId);
+        if (t.updatedAt >= cutoff) this.selectedIds.add(externalThreadKey(t));
       }
       this.renderList();
     });
@@ -613,7 +609,7 @@ export class BatchImportThreadsModal extends Modal {
     addPresetBtn("最近 5 条", () => {
       this.selectedIds.clear();
       for (const t of this.getFilteredUnbound().slice(0, 5)) {
-        this.selectedIds.add(t.externalId);
+        this.selectedIds.add(externalThreadKey(t));
       }
       this.renderList();
     });
@@ -621,7 +617,7 @@ export class BatchImportThreadsModal extends Modal {
     addPresetBtn("最近 10 条", () => {
       this.selectedIds.clear();
       for (const t of this.getFilteredUnbound().slice(0, 10)) {
-        this.selectedIds.add(t.externalId);
+        this.selectedIds.add(externalThreadKey(t));
       }
       this.renderList();
     });
@@ -672,7 +668,9 @@ export class BatchImportThreadsModal extends Modal {
 
   private getFilteredUnbound(): ExternalThreadSummary[] {
     return this.getFilteredThreads().filter(
-      (t) => !this.existingThreadMap.has(t.externalId)
+      (t) =>
+        !this.existingThreadMap.has(externalThreadKey(t)) &&
+        !this.existingThreadMap.has(t.externalId)
     );
   }
 
@@ -689,33 +687,27 @@ export class BatchImportThreadsModal extends Modal {
     }
 
     for (const item of visible) {
-      const boundHandle = this.existingThreadMap.get(item.externalId);
+      const itemKey = externalThreadKey(item);
+      const boundHandle =
+        this.existingThreadMap.get(itemKey) ??
+        this.existingThreadMap.get(item.externalId);
       const row = this.listEl.createDiv({
         cls: `ap-batch-row${boundHandle ? " is-bound" : ""}`,
       });
 
       const cb = row.createEl("input", { type: "checkbox" });
       cb.disabled = Boolean(boundHandle);
-      cb.checked = !boundHandle && this.selectedIds.has(item.externalId);
+      cb.checked = !boundHandle && this.selectedIds.has(itemKey);
       cb.addEventListener("change", () => {
-        if (cb.checked) this.selectedIds.add(item.externalId);
-        else this.selectedIds.delete(item.externalId);
+        if (cb.checked) this.selectedIds.add(itemKey);
+        else this.selectedIds.delete(itemKey);
         this.updateSubmitLabel();
       });
 
       const info = row.createDiv({ cls: "ap-batch-info" });
       const top = info.createDiv({ cls: "ap-suggest-top" });
       top.createSpan({
-        text:
-          item.provider === "codex"
-            ? "Codex"
-            : item.provider === "claude"
-              ? "Claude"
-              : item.provider === "workbuddy"
-                ? "WorkBuddy"
-                : item.appSource === "desktop-app"
-                  ? "AGY App"
-                  : "AGY CLI",
+        text: formatExternalBadge(item),
         cls: `ap-badge ap-badge-${item.provider}`,
       });
       top.createSpan({ text: item.title, cls: "ap-batch-title" });
@@ -737,13 +729,13 @@ export class BatchImportThreadsModal extends Modal {
         const input = handleWrap.createEl("input", {
           type: "text",
           cls: "ap-batch-handle-input",
-          value: this.handleDrafts.get(item.externalId) ?? "",
+          value: this.handleDrafts.get(itemKey) ?? "",
           placeholder: "handle",
         });
         input.addEventListener("input", () => {
-          this.handleDrafts.set(item.externalId, normalizeHandle(input.value));
-          if (input.value.trim() && !this.selectedIds.has(item.externalId)) {
-            this.selectedIds.add(item.externalId);
+          this.handleDrafts.set(itemKey, normalizeHandle(input.value));
+          if (input.value.trim() && !this.selectedIds.has(itemKey)) {
+            this.selectedIds.add(itemKey);
             cb.checked = true;
             this.updateSubmitLabel();
           }
@@ -761,14 +753,14 @@ export class BatchImportThreadsModal extends Modal {
   }
 
   private collectValidSelections(): BatchImportSelection[] | null {
-    const byId = new Map(this.threads.map((t) => [t.externalId, t]));
+    const byKey = new Map(this.threads.map((t) => [externalThreadKey(t), t]));
     const used = new Set(this.existingHandles);
     const out: BatchImportSelection[] = [];
 
-    for (const id of this.selectedIds) {
-      const summary = byId.get(id);
+    for (const selKey of this.selectedIds) {
+      const summary = byKey.get(selKey);
       if (!summary) continue;
-      const check = validateHandle(this.handleDrafts.get(id) ?? "");
+      const check = validateHandle(this.handleDrafts.get(selKey) ?? "");
       if (!check.ok) {
         new Notice(
           `会话「${summary.title.slice(0, 20)}」名称不合法：${check.error}`

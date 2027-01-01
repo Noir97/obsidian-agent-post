@@ -8,6 +8,7 @@ import {
   TFile,
 } from "obsidian";
 import { AgentContact } from "../types";
+import { PROVIDER_CATALOG } from "../protocol/providers";
 import { ContactsRegistry } from "../registry/contacts";
 
 /**
@@ -71,14 +72,7 @@ export class AgentMentionSuggest extends EditorSuggest<AgentContact> {
       cls: "ap-suggest-handle",
     });
     top.createSpan({
-      text:
-        contact.provider === "codex"
-          ? "Codex"
-          : contact.provider === "agy"
-            ? "AGY"
-            : contact.provider === "claude"
-              ? "Claude"
-              : "WorkBuddy",
+      text: PROVIDER_CATALOG[contact.provider].shortBadge,
       cls: `ap-badge ap-badge-${contact.provider}`,
     });
     if (contact.aliases.length > 0) {

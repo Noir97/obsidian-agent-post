@@ -83,12 +83,21 @@ export class ReceiptStore {
 
   private async flush(): Promise<void> {
     if (!this.persistence) return;
-    // Keep the most recent 2000 receipts to keep plugin storage lean
+    // Keep the most recent 2000 receipts to keep plugin storage lean,
+    // while NEVER evicting currently active ("running") receipts.
     if (this.records.size > 2000) {
-      const sorted = Array.from(this.records.entries()).sort(
-        (a, b) => b[1].updatedAt - a[1].updatedAt
-      );
-      this.records = new Map(sorted.slice(0, 1500));
+      const running: Array<[string, ReceiptRecord]> = [];
+      const settled: Array<[string, ReceiptRecord]> = [];
+      for (const entry of this.records.entries()) {
+        if (entry[1].stage === "running" || this.inFlight.has(entry[0])) {
+          running.push(entry);
+        } else {
+          settled.push(entry);
+        }
+      }
+      settled.sort((a, b) => b[1].updatedAt - a[1].updatedAt);
+      const keepSettled = Math.max(0, 1500 - running.length);
+      this.records = new Map([...running, ...settled.slice(0, keepSettled)]);
     }
     const obj: Record<string, ReceiptRecord> = {};
     for (const [k, v] of this.records.entries()) {

@@ -20,6 +20,13 @@ import {
   resolveExecutable,
   runQuickCommand,
 } from "./base";
+import {
+  DEFAULT_MAX_JSONL_BYTES,
+  readFileTailUtf8,
+  readJsonlTailLines,
+  sliceExternalTurns,
+} from "./shared/adapterUtils";
+import { stripEnvelopePrefix } from "../protocol/envelope";
 import { formatTimestamp } from "../protocol/formatter";
 
 interface CodexJsonRpcMessage {
@@ -48,6 +55,7 @@ const SYSTEM_PREFIXES = [
   "<collaboration_mode",
   "<turn_aborted",
   "<user_instructions>",
+  "<external_codex_apps_open_page>",
 ];
 
 export class CodexAdapter implements AgentAdapter {
@@ -145,13 +153,19 @@ export class CodexAdapter implements AgentAdapter {
     const rolloutPath = summary.rolloutPath;
     if (!rolloutPath || !fs.existsSync(rolloutPath)) return [];
 
-    const raw = fs.readFileSync(rolloutPath, "utf8");
-    const lines = raw.split(/\r?\n/);
+    // O(1) seek directly to byte offset when resuming from a large-file `codex_off_<N>` cursor
+    const offMatch = afterTurnId ? /^codex_off_(\d+)$/.exec(afterTurnId) : null;
+    const fromByteOffset = offMatch ? Number(offMatch[1]) : undefined;
+
+    const { lines, truncatedFromHead } = readJsonlTailLines(rolloutPath, {
+      maxBytes: DEFAULT_MAX_JSONL_BYTES,
+      fromByteOffset,
+    });
     const allTurns: ExternalTurn[] = [];
 
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i].trim();
-      if (!line) continue;
+    for (const entry of lines) {
+      const line = entry.text.trim();
+      if (!line || !line.includes('"response_item"')) continue;
       let obj: Record<string, unknown>;
       try {
         obj = JSON.parse(line);
@@ -187,25 +201,25 @@ export class CodexAdapter implements AgentAdapter {
 
       // Strip Agent Post's own envelope wrapper if synced back from a turn sent by us
       const cleaned = stripEnvelopePrefix(fullText);
+      if (!cleaned) continue;
       const tsRaw = typeof obj.timestamp === "string" ? obj.timestamp : undefined;
       const timestamp = tsRaw ? formatTimestamp(new Date(tsRaw)) : undefined;
 
+      // Small files (<= 4 MB) keep `codex_line_<N>` for backwards compatibility;
+      // Large files (> 4 MB, up to multi-GB) use stable file byte offsets `codex_off_<byte>`.
+      const id = truncatedFromHead
+        ? `codex_off_${entry.byteOffset}`
+        : `codex_line_${entry.lineIndex}`;
+
       allTurns.push({
-        id: `codex_line_${i}`,
+        id,
         role,
         text: cleaned,
         timestamp,
       });
     }
 
-    if (afterTurnId) {
-      const idx = allTurns.findIndex((t) => t.id === afterTurnId);
-      if (idx !== -1) {
-        return allTurns.slice(idx + 1, idx + 1 + limit);
-      }
-    }
-
-    return allTurns.slice(-limit);
+    return sliceExternalTurns(allTurns, afterTurnId, limit);
   }
 
   async hasLocalThread(threadId: string): Promise<boolean> {
@@ -747,6 +761,7 @@ export class CodexAdapter implements AgentAdapter {
         threadId: activeThreadId,
         replyText,
         turnId: rolloutTurnId ?? lastTurnId ?? (activeTurnId || undefined),
+        syncCursor: rolloutTurnId,
         durationMs: Date.now() - startedAt,
         toolsUsed,
       };
@@ -948,6 +963,7 @@ export class CodexAdapter implements AgentAdapter {
               threadId,
               replyText,
               turnId: rolloutTurnId,
+              syncCursor: rolloutTurnId,
               durationMs: Date.now() - startedAt,
               toolsUsed,
             };
@@ -972,9 +988,14 @@ export class CodexAdapter implements AgentAdapter {
     try {
       const rolloutPath = await this.resolveRolloutPath(threadId);
       if (!rolloutPath || !fs.existsSync(rolloutPath)) return undefined;
-      const lines = fs.readFileSync(rolloutPath, "utf8").split(/\r?\n/);
+      // Bounded tail read (512 KB for small/medium, or up to 4 MB if tail is tool-heavy)
+      // — NEVER reads the entire multi-GB rollout file into memory!
+      const { lines, truncatedFromHead } = readJsonlTailLines(rolloutPath, {
+        maxBytes: DEFAULT_MAX_JSONL_BYTES,
+      });
       for (let i = lines.length - 1; i >= 0; i--) {
-        const line = lines[i].trim();
+        const entry = lines[i];
+        const line = entry.text.trim();
         if (!line || !line.includes('"response_item"')) continue;
         try {
           const obj = JSON.parse(line) as Record<string, unknown>;
@@ -984,7 +1005,9 @@ export class CodexAdapter implements AgentAdapter {
             payload?.type === "message" &&
             (payload.role === "assistant" || payload.role === "user")
           ) {
-            return `codex_line_${i}`;
+            return truncatedFromHead
+              ? `codex_off_${entry.byteOffset}`
+              : `codex_line_${entry.lineIndex}`;
           }
         } catch {
           // ignore malformed line
@@ -1082,20 +1105,6 @@ export function parseCodexRolloutEvent(
   return null;
 }
 
-function readFileTailUtf8(filePath: string, size: number, maxBytes: number): string {
-  const start = Math.max(0, size - maxBytes);
-  const len = size - start;
-  if (len <= 0) return "";
-  const fd = fs.openSync(filePath, "r");
-  try {
-    const buf = Buffer.alloc(len);
-    fs.readSync(fd, buf, 0, len, start);
-    return buf.toString("utf8");
-  } finally {
-    fs.closeSync(fd);
-  }
-}
-
 /**
  * Pure detector inspecting the tail lines of a Codex `rollout.jsonl` file
  * to determine whether an external Codex Desktop / CLI turn is currently in-flight.
@@ -1191,19 +1200,4 @@ function formatCodexToolLabel(item: Record<string, unknown>): string {
     return item.name;
   }
   return t;
-}
-
-function stripEnvelopePrefix(text: string): string {
-  const marker = "[Message from ";
-  if (
-    text.startsWith("[Obsidian Agent Post Envelope]") ||
-    text.startsWith("[Obsidian Agent Post]")
-  ) {
-    const idx = text.lastIndexOf(marker);
-    if (idx !== -1) {
-      const nl = text.indexOf("\n", idx);
-      if (nl !== -1) return text.slice(nl + 1).trim();
-    }
-  }
-  return text;
 }

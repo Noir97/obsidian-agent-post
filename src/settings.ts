@@ -1,6 +1,7 @@
 import { App, Notice, PluginSettingTab, Setting } from "obsidian";
 import type AgentPostPlugin from "./main";
 import { setUiLocalePreference, t } from "./i18n";
+import { ALL_PROVIDER_IDS, PROVIDER_CATALOG } from "./protocol/providers";
 import { DeviceRole, LocalePreference, ProviderId } from "./types";
 
 export class AgentPostSettingTab extends PluginSettingTab {
@@ -184,7 +185,7 @@ export class AgentPostSettingTab extends PluginSettingTab {
             if (!Number.isNaN(n) && n >= 0) {
               this.plugin.settings.autoCollapseKeepTurns = Math.floor(n);
               await this.plugin.saveSettings();
-              this.plugin.refreshStatusBar();
+              this.plugin.refreshTurnFoldWidgets();
             }
           })
       );
@@ -269,18 +270,15 @@ export class AgentPostSettingTab extends PluginSettingTab {
     new Setting(containerEl)
       .setName(t("settings.defaultProvider"))
       .setDesc(t("settings.defaultProviderDesc"))
-      .addDropdown((d) =>
-        d
-          .addOption("codex", "Codex")
-          .addOption("agy", "Antigravity (agy)")
-          .addOption("claude", "Claude Code (claude)")
-          .addOption("workbuddy", "WorkBuddy / CodeBuddy")
-          .setValue(this.plugin.settings.defaultProvider)
-          .onChange(async (val) => {
-            this.plugin.settings.defaultProvider = val as ProviderId;
-            await this.plugin.saveSettings();
-          })
-      );
+      .addDropdown((d) => {
+        for (const pid of ALL_PROVIDER_IDS) {
+          d.addOption(pid, PROVIDER_CATALOG[pid].dropdownLabel);
+        }
+        return d.setValue(this.plugin.settings.defaultProvider).onChange(async (val) => {
+          this.plugin.settings.defaultProvider = val as ProviderId;
+          await this.plugin.saveSettings();
+        });
+      });
 
     const cliPlaceholder = t("settings.cliPathAutoPlaceholder");
     const modelPlaceholder = t("settings.modelDefaultPlaceholder");

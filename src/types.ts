@@ -200,6 +200,12 @@ export interface SendTurnResult {
   threadId: string;
   replyText: string;
   turnId?: string;
+  /**
+   * Verified incremental cursor understood by `fetchExternalTurns(..., afterTurnId)`.
+   * Only set when the adapter can prove this cursor exists in the external log
+   * (e.g. `codex_line_N`, `agy_step_N`, `claude_<uuid>`, `wb_<uuid>`).
+   */
+  syncCursor?: string;
   durationMs: number;
   toolsUsed: string[];
   model?: string;

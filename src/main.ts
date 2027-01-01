@@ -1,8 +1,7 @@
 import {
-  App,
   Editor,
+  editorInfoField,
   editorLivePreviewField,
-  FileSystemAdapter,
   getLanguage,
   MarkdownView,
   Notice,
@@ -11,7 +10,6 @@ import {
   TAbstractFile,
   TFile,
 } from "obsidian";
-import { EditorView } from "@codemirror/view";
 import {
   AgentAdapter,
   AgentPostSettings,
@@ -21,8 +19,6 @@ import {
   ProviderId,
   ReceiptRecord,
   RuntimeStatus,
-  VaultBridge,
-  VaultFileStat,
 } from "./types";
 import { AgentPostSettingTab } from "./settings";
 import {
@@ -30,6 +26,7 @@ import {
   setUiLocalePreference,
   t,
 } from "./i18n";
+import { ObsidianVaultBridge } from "./infra/obsidianVaultBridge";
 import { ContactsRegistry } from "./registry/contacts";
 import { ReceiptStore } from "./registry/receipts";
 import {
@@ -42,33 +39,34 @@ import {
   toKnownHostRecord,
 } from "./registry/device";
 import { createMobileNoopAdapters } from "./adapters/noop";
+import { InboxService } from "./engine/inboxService";
 import { RelayEngine } from "./engine/relay";
 import { ExternalSyncEngine } from "./engine/sync";
 import { renderAgentHubBase } from "./protocol/bases";
 import {
   appendToDraftZone,
-  buildWikilink,
   findNearestTurnHeading,
   formatQuotedSelectionSnippet,
   formatTimestamp,
   renderInitialInbox,
   renderNewRoomDocument,
   renderNewThreadDocument,
-  syncRoomRenamedHandle,
-  syncStaleDraftGateHandle,
   updateRoomParticipants,
 } from "./protocol/formatter";
 import { splitFrontmatter, updateFrontmatter } from "./protocol/frontmatter";
 import {
   findDraftZone,
   UNCHECKED_DRAFT_GATE_RE,
-  validateHandle,
 } from "./protocol/markdown";
+import { ALL_PROVIDER_IDS } from "./protocol/providers";
+import { RenameService } from "./services/renameService";
 import { AgentMentionSuggest } from "./ui/mentionSuggest";
 import {
   createThreadActionBarExtension,
   refreshThreadWidgetEffect,
+  refreshTurnFoldEffect,
 } from "./ui/threadWidget";
+import { AgentDocScrollController } from "./ui/editor/scrollController";
 import { FileExplorerStatusDecorator } from "./ui/fileExplorerBadges";
 import {
   BatchImportSelection,
@@ -88,105 +86,6 @@ interface PersistedPluginData {
   receipts?: Record<string, ReceiptRecord>;
 }
 
-class ObsidianVaultBridge implements VaultBridge {
-  constructor(private app: App) {}
-
-  getVaultRootPath(): string {
-    const adapter = this.app.vault.adapter;
-    if (adapter instanceof FileSystemAdapter) {
-      return adapter.getBasePath();
-    }
-    return typeof process !== "undefined" && typeof process.cwd === "function"
-      ? process.cwd()
-      : "";
-  }
-
-  async exists(filePath: string): Promise<boolean> {
-    return Boolean(this.app.vault.getAbstractFileByPath(filePath));
-  }
-
-  async read(filePath: string): Promise<string> {
-    const file = this.app.vault.getAbstractFileByPath(filePath);
-    if (!(file instanceof TFile)) {
-      throw new Error(`文件不存在：${filePath}`);
-    }
-    return this.app.vault.read(file);
-  }
-
-  async create(filePath: string, content: string): Promise<void> {
-    const dir = filePath.includes("/")
-      ? filePath.slice(0, filePath.lastIndexOf("/"))
-      : "";
-    if (dir) await this.ensureFolder(dir);
-    await this.app.vault.create(filePath, content);
-  }
-
-  async modify(filePath: string, content: string): Promise<void> {
-    const file = this.app.vault.getAbstractFileByPath(filePath);
-    if (!(file instanceof TFile)) {
-      throw new Error(`文件不存在：${filePath}`);
-    }
-    await this.app.vault.modify(file, content);
-  }
-
-  async process(filePath: string, fn: (data: string) => string): Promise<string> {
-    const file = this.app.vault.getAbstractFileByPath(filePath);
-    if (!(file instanceof TFile)) {
-      throw new Error(`文件不存在：${filePath}`);
-    }
-    return this.app.vault.process(file, fn);
-  }
-
-  async ensureFolder(folderPath: string): Promise<void> {
-    const normalized = folderPath.replace(/^\/+|\/+$/g, "");
-    if (!normalized) return;
-    const parts = normalized.split("/");
-    let cur = "";
-    for (const part of parts) {
-      cur = cur ? `${cur}/${part}` : part;
-      if (!this.app.vault.getAbstractFileByPath(cur)) {
-        try {
-          await this.app.vault.createFolder(cur);
-        } catch {
-          // Folder may already exist due to concurrent creation
-        }
-      }
-    }
-  }
-
-  async listMarkdownFiles(): Promise<VaultFileStat[]> {
-    return this.app.vault.getMarkdownFiles().map((f) => ({
-      path: f.path,
-      mtime: f.stat.mtime,
-      size: f.stat.size,
-    }));
-  }
-
-  async resolveLinkPath(
-    linkPath: string,
-    sourcePath: string
-  ): Promise<string | null> {
-    const file = this.app.metadataCache.getFirstLinkpathDest(
-      linkPath,
-      sourcePath
-    );
-    return file ? file.path : null;
-  }
-
-  getActiveFilePath(): string | null {
-    // Only consider a file actively read when this Obsidian window actually has focus;
-    // leaving a Thread open on an unfocused Mac must not swallow `unread` badges on Mobile.
-    if (
-      typeof document !== "undefined" &&
-      typeof document.hasFocus === "function" &&
-      !document.hasFocus()
-    ) {
-      return null;
-    }
-    return this.app.workspace.getActiveFile()?.path ?? null;
-  }
-}
-
 export default class AgentPostPlugin extends Plugin {
   readonly isMobileClient = Boolean(Platform?.isMobile);
   settings: AgentPostSettings = { ...DEFAULT_SETTINGS };
@@ -195,13 +94,13 @@ export default class AgentPostPlugin extends Plugin {
   private vaultBridge!: ObsidianVaultBridge;
   private contacts!: ContactsRegistry;
   private receipts!: ReceiptStore;
-  private codexAdapter!: AgentAdapter;
-  private agyAdapter!: AgentAdapter;
-  private claudeAdapter!: AgentAdapter;
-  private workbuddyAdapter!: AgentAdapter;
+  private adapters!: Record<ProviderId, AgentAdapter>;
   private disposeDesktopAdapters?: () => void;
+  private inboxService!: InboxService;
   private relay!: RelayEngine;
   private syncEngine!: ExternalSyncEngine;
+  private renameService!: RenameService;
+  private scrollController!: AgentDocScrollController;
   private fileExplorerBadges!: FileExplorerStatusDecorator;
   private statusBarEl: HTMLElement | null = null;
   private debounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -209,7 +108,6 @@ export default class AgentPostPlugin extends Plugin {
   private externalRunPollTimerId: number | null = null;
   private savedReceiptsCache: Record<string, ReceiptRecord> = {};
   private internalCreates = new Set<string>();
-  private internalRenames = new Set<string>();
   private recentExternalCreates = new Map<string, number>();
   private activeStubModalPath: string | null = null;
   private activeRunListeners = new Set<() => void>();
@@ -273,55 +171,67 @@ export default class AgentPostPlugin extends Plugin {
     });
     await this.receipts.init();
 
-    this.codexAdapter = adapters.codex;
-    this.agyAdapter = adapters.agy;
-    this.claudeAdapter = adapters.claude;
-    this.workbuddyAdapter = adapters.workbuddy;
+    this.adapters = adapters;
+    this.scrollController = new AgentDocScrollController(this.app);
+    this.inboxService = new InboxService(
+      this.vaultBridge,
+      this.contacts,
+      () => this.settings
+    );
+    this.renameService = new RenameService(
+      this.app,
+      this.vaultBridge,
+      this.contacts,
+      () => this.settings,
+      () => this.refreshStatusBar()
+    );
 
     this.relay = new RelayEngine(
       this.vaultBridge,
       this.contacts,
       this.receipts,
-      adapters,
+      this.adapters,
       () => this.settings,
       {
         onActiveRunsChange: () => {
           this.refreshStatusBar();
           this.refreshActiveEditorWidgets();
-          for (const listener of Array.from(this.activeRunListeners)) {
-            try {
-              listener();
-            } catch {
-              // ignore stale listener
-            }
-          }
+          this.notifyActiveRunListeners();
+        },
+        onRunProgress: () => {
+          // High-frequency streaming/tool ticks update live DOM in place
+          // without triggering full CM6 StateField rebuilds or File Explorer rescans.
+          this.notifyActiveRunListeners();
         },
         onNotice: (msg) => new Notice(msg, 6000),
         onRegistryUpdated: () => this.refreshStatusBar(),
         onDocumentCommitted: (fp, reason) => {
           const active = this.app.workspace.getActiveFile();
           if (active?.path === fp) {
-            // Keep viewport pinned to the bottom draft zone after vault.process writes
-            // (prevents Obsidian from snapping scrollTop back to line 1 on error/reply updates).
             window.setTimeout(() => {
-              this.scrollActiveAgentDocToBottom(fp, reason !== "reply");
+              this.scrollController.scrollActiveAgentDocToBottom(
+                fp,
+                reason !== "reply"
+              );
             }, 60);
             window.setTimeout(() => {
-              this.scrollActiveAgentDocToBottom(fp, false);
+              this.scrollController.scrollActiveAgentDocToBottom(fp, false);
             }, 190);
           }
         },
       },
-      () => this.deviceConfig
+      () => this.deviceConfig,
+      this.inboxService
     );
 
     this.syncEngine = new ExternalSyncEngine(
       this.vaultBridge,
       this.contacts,
-      adapters,
-      this.relay,
+      this.adapters,
+      this.relay.runs,
       () => this.settings,
-      () => this.deviceConfig
+      () => this.deviceConfig,
+      this.inboxService
     );
 
     this.fileExplorerBadges = new FileExplorerStatusDecorator(
@@ -342,6 +252,7 @@ export default class AgentPostPlugin extends Plugin {
     this.registerEditorExtension(
       createThreadActionBarExtension({
         getActiveFilePath: () => this.app.workspace.getActiveFile()?.path ?? null,
+        editorInfoField,
         getActiveRun: (fp) => this.relay.getActiveRunForFile(fp),
         getExternalRun: (fp) => this.syncEngine.getExternalRunForFile(fp),
         getRemoteOwnerLabel: (fp) => this.getRemoteOwnerLabelForFile(fp),
@@ -433,49 +344,12 @@ export default class AgentPostPlugin extends Plugin {
       );
       this.registerEvent(
         this.app.vault.on("rename", async (f, oldPath) => {
-          this.contacts.removeFile(oldPath);
           if (f instanceof TFile && f.extension === "md") {
-            const isInternal = this.internalRenames.has(f.path);
-            let content = await this.app.vault.read(f);
-            const { data } = splitFrontmatter(content);
-            const stemCheck = validateHandle(f.basename);
-            const newStem = stemCheck.normalized;
-            const inThreadsFolder = f.path.startsWith(
-              `${this.settings.threadsFolder}/`
-            );
-            if (
-              !isInternal &&
-              inThreadsFolder &&
-              data.type === "agent-thread" &&
-              stemCheck.ok &&
-              typeof data.handle === "string" &&
-              data.handle.trim() !== newStem
-            ) {
-              const oldHandle = data.handle.trim().replace(/^@+/, "");
-              const oldHandleLower = oldHandle.toLowerCase();
-              const conflict = this.contacts.resolve(newStem);
-              if (!conflict || conflict.isBuiltin || conflict.filePath === f.path) {
-                const knownWithoutOld = this.contacts.getKnownHandlesSet();
-                knownWithoutOld.delete(oldHandleLower);
-                await this.vaultBridge.process(f.path, (doc) => {
-                  const updatedFm = updateFrontmatter(doc, { handle: newStem });
-                  return syncStaleDraftGateHandle(updatedFm, knownWithoutOld);
-                });
-                content = await this.vaultBridge.read(f.path);
-                const updatedRooms = await this.syncRenamedHandleAcrossRooms(
-                  oldHandle,
-                  newStem
-                );
-                if (updatedRooms > 0) {
-                  new Notice(
-                    `已将 @${oldHandle} → @${newStem} 同步更新至 ${updatedRooms} 个讨论室`
-                  );
-                }
-              }
-            }
-            this.contacts.upsertFromDocument(f.path, content);
+            await this.renameService.handleFileRenamed(f, oldPath);
+          } else {
+            this.contacts.removeFile(oldPath);
+            this.refreshStatusBar();
           }
-          this.refreshStatusBar();
         })
       );
       this.registerEvent(
@@ -555,7 +429,7 @@ export default class AgentPostPlugin extends Plugin {
         this.app.workspace.on("file-open", (file) => {
           if (file) {
             void this.markOpenedThreadAsRead(file);
-            void this.maybeScrollAgentDocToBottom(file);
+            void this.scrollController.maybeScrollAgentDocToBottom(file);
           }
         })
       );
@@ -564,10 +438,10 @@ export default class AgentPostPlugin extends Plugin {
 
       // Sync any stale bottom checkbox handles after renames; only Desktop runners
       // backfill local thread ownership, scan pending triggers, or poll local CLI sessions.
-      await this.syncAllStaleDraftGateHandles();
+      await this.renameService.syncAllStaleDraftGateHandles();
       if (!this.isMobileClient) {
         void this.backfillLocalLegacyThreadHosts();
-        void this.relay.processAllPendingFiles();
+        void this.relay.processAllPendingFiles({ skipRebuild: true });
         this.restartSyncTimer();
         this.startExternalRunPollTimer();
       }
@@ -594,20 +468,14 @@ export default class AgentPostPlugin extends Plugin {
     this.disposeDesktopAdapters?.();
   }
 
-  private getAdapter(provider: ProviderId) {
-    if (provider === "codex") return this.codexAdapter;
-    if (provider === "agy") return this.agyAdapter;
-    if (provider === "claude") return this.claudeAdapter;
-    return this.workbuddyAdapter;
+  private getAdapter(provider: ProviderId): AgentAdapter {
+    return this.adapters[provider];
   }
 
   async detectRuntimes(): Promise<RuntimeStatus[]> {
-    return Promise.all([
-      this.codexAdapter.detectRuntime(),
-      this.agyAdapter.detectRuntime(),
-      this.claudeAdapter.detectRuntime(),
-      this.workbuddyAdapter.detectRuntime(),
-    ]);
+    return Promise.all(
+      ALL_PROVIDER_IDS.map((pid) => this.adapters[pid].detectRuntime())
+    );
   }
 
   async ensureWorkspaceFiles(forceResetBase: boolean): Promise<void> {
@@ -660,13 +528,7 @@ export default class AgentPostPlugin extends Plugin {
       if (changed) {
         this.refreshStatusBar();
         this.refreshActiveEditorWidgets();
-        for (const listener of Array.from(this.activeRunListeners)) {
-          try {
-            listener();
-          } catch {
-            // ignore stale listener
-          }
-        }
+        this.notifyActiveRunListeners();
       }
       if (newlyFinishedPaths.length > 0) {
         const synced = await this.syncEngine.syncBoundThreads();
@@ -680,9 +542,18 @@ export default class AgentPostPlugin extends Plugin {
     this.registerInterval(this.externalRunPollTimerId);
   }
 
+  private notifyActiveRunListeners(): void {
+    for (const listener of Array.from(this.activeRunListeners)) {
+      try {
+        listener();
+      } catch {
+        // ignore stale listener
+      }
+    }
+  }
+
   refreshStatusBar(): void {
     this.fileExplorerBadges?.scheduleRefresh();
-    this.refreshActiveEditorWidgets();
     if (!this.statusBarEl) return;
     if (this.settings.paused) {
       this.statusBarEl.setText(t("status.paused"));
@@ -708,16 +579,28 @@ export default class AgentPostPlugin extends Plugin {
     );
   }
 
-  private refreshActiveEditorWidgets(): void {
-    const view = this.app.workspace.getActiveViewOfType(MarkdownView);
-    if (!view) return;
-    // Trigger StateField rebuild cleanly without modifying document text
-    const cm = (view.editor as unknown as { cm?: { dispatch: (tr: unknown) => void } }).cm;
-    try {
-      cm?.dispatch({ effects: refreshThreadWidgetEffect.of() });
-    } catch {
-      // ignore if editor is closing
+  private dispatchEffectToMarkdownLeaves(effect: unknown): void {
+    const leaves = this.app.workspace.getLeavesOfType?.("markdown") ?? [];
+    for (const leaf of leaves) {
+      const view = leaf.view;
+      if (!(view instanceof MarkdownView)) continue;
+      const cm = (
+        view.editor as unknown as { cm?: { dispatch: (tr: unknown) => void } }
+      ).cm;
+      try {
+        cm?.dispatch({ effects: effect });
+      } catch {
+        // ignore if editor is closing
+      }
     }
+  }
+
+  private refreshActiveEditorWidgets(): void {
+    this.dispatchEffectToMarkdownLeaves(refreshThreadWidgetEffect.of());
+  }
+
+  refreshTurnFoldWidgets(): void {
+    this.dispatchEffectToMarkdownLeaves(refreshTurnFoldEffect.of());
   }
 
   private openQuickLauncher(stubFile?: TFile): void {
@@ -839,7 +722,9 @@ export default class AgentPostPlugin extends Plugin {
       "codebuddy",
     ]);
     for (const c of this.contacts.listAll(false)) {
-      if (c.threadId) existingThreadMap.set(c.threadId, c.handle);
+      if (c.threadId) {
+        existingThreadMap.set(`${c.provider}:${c.threadId}`, c.handle);
+      }
       existingHandles.add(c.handle.toLowerCase());
       for (const a of c.aliases) existingHandles.add(a.toLowerCase());
     }
@@ -855,22 +740,19 @@ export default class AgentPostPlugin extends Plugin {
     ).open();
   }
 
-  private async fetchMergedExternalThreads() {
-    new Notice("正在读取本机 Codex / Antigravity / Claude Code / WorkBuddy 外部会话...");
-    const [codexThreads, agyThreads, claudeThreads, wbThreads] =
-      await Promise.all([
-        this.codexAdapter.listExternalThreads(300).catch(() => []),
-        this.agyAdapter.listExternalThreads(300).catch(() => []),
-        this.claudeAdapter.listExternalThreads(300).catch(() => []),
-        this.workbuddyAdapter.listExternalThreads(300).catch(() => []),
-      ]);
-    const merged = [
-      ...codexThreads,
-      ...agyThreads,
-      ...claudeThreads,
-      ...wbThreads,
-    ].sort((a, b) => b.updatedAt - a.updatedAt);
-    if (merged.length === 0) {
+  private async fetchMergedExternalThreads(limit = 300, silent = false) {
+    if (!silent) {
+      new Notice("正在读取本机 Codex / Antigravity / Claude Code / WorkBuddy 外部会话...");
+    }
+    const perProvider = await Promise.all(
+      ALL_PROVIDER_IDS.map((pid) =>
+        this.adapters[pid].listExternalThreads(limit).catch(() => [])
+      )
+    );
+    const merged = perProvider
+      .flat()
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+    if (!silent && merged.length === 0) {
       new Notice(
         "未检测到本机外部会话，请先在设置中检查 Codex / AGY / Claude / WorkBuddy 路径。"
       );
@@ -987,19 +869,7 @@ export default class AgentPostPlugin extends Plugin {
         if (!contact) return false;
         if (!checking) {
           void (async () => {
-            const [codexThreads, agyThreads, claudeThreads, wbThreads] =
-              await Promise.all([
-                this.codexAdapter.listExternalThreads(80).catch(() => []),
-                this.agyAdapter.listExternalThreads(80).catch(() => []),
-                this.claudeAdapter.listExternalThreads(80).catch(() => []),
-                this.workbuddyAdapter.listExternalThreads(80).catch(() => []),
-              ]);
-            const merged = [
-              ...codexThreads,
-              ...agyThreads,
-              ...claudeThreads,
-              ...wbThreads,
-            ].sort((a, b) => b.updatedAt - a.updatedAt);
+            const merged = await this.fetchMergedExternalThreads(80, true);
             new ExternalThreadPickerModal(this.app, merged, async (chosen) => {
               await this.vaultBridge.process(file.path, (doc) =>
                 updateFrontmatter(doc, {
@@ -1146,7 +1016,7 @@ export default class AgentPostPlugin extends Plugin {
           new Notice(t("notice.noActiveRun"));
           return;
         }
-        this.focusBottomDraftLine(file.path);
+        this.scrollController.focusBottomDraftLine(file.path);
         new Notice(t("notice.steerPromptHint"), 3000);
       },
     });
@@ -1208,11 +1078,11 @@ export default class AgentPostPlugin extends Plugin {
 
     // Scroll cleanly to the bottom and place cursor on the blank line right below the quote
     window.setTimeout(() => {
-      this.scrollActiveAgentDocToBottom(file.path, false);
-      this.focusLineBelowDraftContent(file.path);
+      this.scrollController.scrollActiveAgentDocToBottom(file.path, false);
+      this.scrollController.focusLineBelowDraftContent(file.path);
     }, 60);
     window.setTimeout(() => {
-      this.scrollActiveAgentDocToBottom(file.path, false);
+      this.scrollController.scrollActiveAgentDocToBottom(file.path, false);
     }, 180);
   }
 
@@ -1249,118 +1119,12 @@ export default class AgentPostPlugin extends Plugin {
         );
         await this.openFile(contact.filePath);
         window.setTimeout(() => {
-          this.scrollActiveAgentDocToBottom(contact.filePath, false);
-          this.focusLineBelowDraftContent(contact.filePath);
+          this.scrollController.scrollActiveAgentDocToBottom(contact.filePath, false);
+          this.scrollController.focusLineBelowDraftContent(contact.filePath);
         }, 120);
         new Notice(`已引用到 @${contact.handle} 草稿区，补充问题后按 ⌘↵ 发送`);
       }
     ).open();
-  }
-
-  private focusLineBelowDraftContent(filePath: string): void {
-    const view = this.app.workspace.getActiveViewOfType(MarkdownView);
-    if (!view || view.file?.path !== filePath || view.getMode() === "preview") {
-      return;
-    }
-    const editor = view.editor;
-    const draft = findDraftZone(editor.getValue());
-    if (!draft) return;
-    // appendToDraftZone leaves 3 blank lines between the quote and `- [ ] 发送给 ...`:
-    //   gateLine - 3: blank line terminating the `>` blockquote vertical bar
-    //   gateLine - 2: clean typing line outside the blockquote (place cursor here!)
-    //   gateLine - 1: blank line before the checkbox gate
-    const targetLine = Math.max(draft.headingLine + 1, draft.gateLine - 2);
-    editor.setCursor({ line: targetLine, ch: editor.getLine(targetLine).length });
-    editor.focus();
-  }
-
-  private scrollActiveAgentDocToBottom(
-    filePath: string,
-    moveCursorToDraft: boolean
-  ): void {
-    const view = this.app.workspace.getActiveViewOfType(MarkdownView);
-    if (!view || view.file?.path !== filePath) return;
-    if (view.getMode() === "preview") {
-      const scroller = view.containerEl.querySelector<HTMLElement>(
-        ".markdown-preview-view"
-      );
-      const sizer = scroller?.querySelector<HTMLElement>(
-        ".markdown-preview-sizer"
-      );
-      if (!scroller || !sizer) return;
-      const blocks = Array.from(sizer.children).filter(
-        (el): el is HTMLElement =>
-          el instanceof HTMLElement &&
-          !el.classList.contains("markdown-preview-pusher") &&
-          !el.classList.contains("mod-footer") &&
-          el.getBoundingClientRect().height > 0
-      );
-      const lastEl = blocks[blocks.length - 1];
-      if (!lastEl) return;
-      const delta =
-        lastEl.getBoundingClientRect().bottom -
-        (scroller.getBoundingClientRect().bottom - 44);
-      if (Math.abs(delta) > 2) {
-        scroller.scrollTop = Math.max(0, scroller.scrollTop + delta);
-      }
-      return;
-    }
-
-    const editor = view.editor;
-    const lastLine = editor.lastLine();
-    const docText = editor.getValue();
-    const draft = findDraftZone(docText);
-
-    if (moveCursorToDraft && draft) {
-      const cursorLine =
-        draft.headingLine + 2 < draft.gateLine
-          ? draft.headingLine + 2
-          : Math.min(lastLine, draft.headingLine + 1);
-      editor.setCursor({
-        line: cursorLine,
-        ch: editor.getLine(cursorLine).length,
-      });
-    }
-
-    const cm = (editor as unknown as { cm?: EditorView }).cm;
-    if (!cm?.scrollDOM) return;
-
-    const anchorLine = draft ? Math.max(draft.gateLine, lastLine) : lastLine;
-    const cmLine = cm.state.doc.line(Math.min(cm.state.doc.lines, anchorLine + 1));
-    cm.dispatch({
-      effects: EditorView.scrollIntoView(cmLine.to, { y: "end", yMargin: 48 }),
-    });
-    window.requestAnimationFrame(() => {
-      const scroller = cm.scrollDOM;
-      const bar =
-        scroller.querySelector<HTMLElement>(".ap-inline-bar-host") ??
-        scroller.querySelector<HTMLElement>(".ap-inline-bar");
-      const barRect = bar?.getBoundingClientRect();
-      const scrollerRect = scroller.getBoundingClientRect();
-      if (barRect && barRect.height > 0 && scrollerRect.height > 0) {
-        const delta = barRect.bottom - (scrollerRect.bottom - 24);
-        if (Math.abs(delta) > 2) {
-          scroller.scrollTop = Math.max(0, scroller.scrollTop + delta);
-        }
-      }
-    });
-  }
-
-  private focusBottomDraftLine(filePath: string): void {
-    const view = this.app.workspace.getActiveViewOfType(MarkdownView);
-    if (!view || view.file?.path !== filePath || view.getMode() === "preview") {
-      return;
-    }
-    const editor = view.editor;
-    const draft = findDraftZone(editor.getValue());
-    if (!draft) return;
-    const lastLine = editor.lastLine();
-    const cursorLine =
-      draft.headingLine + 2 < draft.gateLine
-        ? draft.headingLine + 2
-        : Math.min(lastLine, draft.headingLine + 1);
-    editor.setCursor({ line: cursorLine, ch: editor.getLine(cursorLine).length });
-    editor.focus();
   }
 
   private async confirmAndSendFile(filePath: string): Promise<void> {
@@ -1383,7 +1147,7 @@ export default class AgentPostPlugin extends Plugin {
       new Notice(
         isRunning ? t("notice.emptySteerDraft") : t("notice.emptyDraft")
       );
-      this.focusBottomDraftLine(filePath);
+      this.scrollController.focusBottomDraftLine(filePath);
       return;
     }
 
@@ -1414,7 +1178,10 @@ export default class AgentPostPlugin extends Plugin {
     // Dispatch immediately without waiting for debounce; move cursor to fresh `## @me` once committed
     this.clearDebounce(filePath);
     const runPromise = this.relay.processFile(filePath);
-    window.setTimeout(() => this.focusBottomDraftLine(filePath), 140);
+    window.setTimeout(
+      () => this.scrollController.focusBottomDraftLine(filePath),
+      140
+    );
     await runPromise;
   }
 
@@ -1477,36 +1244,6 @@ export default class AgentPostPlugin extends Plugin {
         );
       }
     ).open();
-  }
-
-  private async syncRenamedHandleAcrossRooms(
-    oldHandle: string,
-    newHandle: string
-  ): Promise<number> {
-    if (!oldHandle || !newHandle || oldHandle.toLowerCase() === newHandle.toLowerCase()) {
-      return 0;
-    }
-    const files = await this.vaultBridge.listMarkdownFiles();
-    let updatedCount = 0;
-    for (const f of files) {
-      if (f.size > 2_000_000) continue;
-      try {
-        const content = await this.vaultBridge.read(f.path);
-        if (!content.startsWith("---") || !content.includes("agent-room")) {
-          continue;
-        }
-        const next = syncRoomRenamedHandle(content, oldHandle, newHandle);
-        if (next !== content) {
-          await this.vaultBridge.process(f.path, (doc) =>
-            syncRoomRenamedHandle(doc, oldHandle, newHandle)
-          );
-          updatedCount++;
-        }
-      } catch {
-        // Skip unreadable files safely
-      }
-    }
-    return updatedCount;
   }
 
   private async createNamedAgentFile(res: {
@@ -1699,14 +1436,14 @@ export default class AgentPostPlugin extends Plugin {
             const view = this.app.workspace.getActiveViewOfType(MarkdownView);
             if (view?.file?.path === fp && view.getMode() === "preview") {
               window.setTimeout(
-                () => this.scrollActiveAgentDocToBottom(fp, false),
+                () => this.scrollController.scrollActiveAgentDocToBottom(fp, false),
                 120
               );
             }
           }
           return;
         }
-        const activePath = await this.syncSingleStaleDraftGate(fp);
+        const activePath = await this.renameService.syncSingleStaleDraftGate(fp);
         await this.relay.processFile(activePath);
         this.refreshStatusBar();
       })();
@@ -1717,133 +1454,8 @@ export default class AgentPostPlugin extends Plugin {
 
   private openRenameAgentModal(file: TFile, currentHandle: string): void {
     new RenameAgentModal(this.app, currentHandle, async (newHandle) => {
-      await this.renameAgentFileAndHandle(file, newHandle);
+      await this.renameService.renameAgentFileAndHandle(file, newHandle);
     }).open();
-  }
-
-  private async renameAgentFileAndHandle(
-    file: TFile,
-    newHandle: string
-  ): Promise<string> {
-    const existing = this.contacts.resolve(newHandle);
-    if (existing && !existing.isBuiltin && existing.filePath !== file.path) {
-      new Notice(`通讯录中已存在 @${newHandle}，请换一个名称。`);
-      return file.path;
-    }
-
-    const oldPath = file.path;
-    const parentDir = oldPath.includes("/")
-      ? oldPath.slice(0, oldPath.lastIndexOf("/"))
-      : this.settings.threadsFolder;
-    const safeName = newHandle.replace(/[\\/:*?"<>|]/g, "-");
-    const targetPath = parentDir ? `${parentDir}/${safeName}.md` : `${safeName}.md`;
-
-    // 1. Update frontmatter handle + bottom checkbox gate first
-    const oldContact = this.contacts.getByFilePath(oldPath);
-    const knownWithoutOld = this.contacts.getKnownHandlesSet();
-    if (oldContact) {
-      knownWithoutOld.delete(oldContact.handle.toLowerCase());
-    }
-    await this.vaultBridge.process(oldPath, (doc) => {
-      const updated = updateFrontmatter(doc, { handle: newHandle });
-      return syncStaleDraftGateHandle(updated, knownWithoutOld);
-    });
-
-    // 2. Rename file via Obsidian fileManager (auto-updates all [[wikilinks]] & ![[embeds]] across Vault)
-    let finalPath = oldPath;
-    if (targetPath !== oldPath && !(await this.vaultBridge.exists(targetPath))) {
-      this.internalRenames.add(targetPath);
-      try {
-        await this.app.fileManager.renameFile(file, targetPath);
-        finalPath = targetPath;
-      } finally {
-        setTimeout(() => this.internalRenames.delete(targetPath), 3000);
-      }
-    }
-
-    this.contacts.removeFile(oldPath);
-    if (await this.vaultBridge.exists(finalPath)) {
-      this.contacts.upsertFromDocument(
-        finalPath,
-        await this.vaultBridge.read(finalPath)
-      );
-    }
-    const updatedRooms = oldContact
-      ? await this.syncRenamedHandleAcrossRooms(oldContact.handle, newHandle)
-      : 0;
-    this.refreshStatusBar();
-    const roomSuffix =
-      updatedRooms > 0 ? `，并同步更新了 ${updatedRooms} 个讨论室` : "";
-    new Notice(`已重命名为 @${newHandle}（文件名与引用链接已同步更新${roomSuffix}）`);
-    return finalPath;
-  }
-
-  private async syncSingleStaleDraftGate(filePath: string): Promise<string> {
-    if (!(await this.vaultBridge.exists(filePath))) return filePath;
-    const prevContact = this.contacts.getByFilePath(filePath);
-    const content = await this.vaultBridge.read(filePath);
-    const { data } = splitFrontmatter(content);
-    if (data.type !== "agent-thread") return filePath;
-
-    const newHandle =
-      typeof data.handle === "string" ? data.handle.trim().replace(/^@+/, "") : "";
-
-    this.contacts.upsertFromDocument(filePath, content);
-    const known = this.contacts.getKnownHandlesSet();
-    const synced = syncStaleDraftGateHandle(content, known);
-    if (synced !== content) {
-      await this.vaultBridge.process(filePath, (doc) =>
-        syncStaleDraftGateHandle(doc, this.contacts.getKnownHandlesSet())
-      );
-    }
-
-    // Direction B: if user edited `handle:` in frontmatter of a Threads/ file, auto-rename the .md file too
-    if (
-      prevContact &&
-      newHandle &&
-      prevContact.handle !== newHandle &&
-      filePath.startsWith(`${this.settings.threadsFolder}/`) &&
-      !this.internalRenames.has(filePath)
-    ) {
-      await this.syncRenamedHandleAcrossRooms(prevContact.handle, newHandle);
-      const safeName = newHandle.replace(/[\\/:*?"<>|]/g, "-");
-      const targetPath = `${this.settings.threadsFolder}/${safeName}.md`;
-      const absFile = this.app.vault.getAbstractFileByPath(filePath);
-      if (
-        absFile instanceof TFile &&
-        targetPath !== filePath &&
-        !(await this.vaultBridge.exists(targetPath))
-      ) {
-        this.internalRenames.add(targetPath);
-        try {
-          await this.app.fileManager.renameFile(absFile, targetPath);
-          this.contacts.removeFile(filePath);
-          this.contacts.upsertFromDocument(
-            targetPath,
-            await this.vaultBridge.read(targetPath)
-          );
-          return targetPath;
-        } finally {
-          setTimeout(() => this.internalRenames.delete(targetPath), 3000);
-        }
-      }
-    }
-
-    return filePath;
-  }
-
-  private async syncAllStaleDraftGateHandles(): Promise<void> {
-    const known = this.contacts.getKnownHandlesSet();
-    for (const c of this.contacts.listAll(false)) {
-      if (!c.filePath || !(await this.vaultBridge.exists(c.filePath))) continue;
-      const content = await this.vaultBridge.read(c.filePath);
-      const synced = syncStaleDraftGateHandle(content, known);
-      if (synced !== content) {
-        await this.vaultBridge.process(c.filePath, (doc) =>
-          syncStaleDraftGateHandle(doc, this.contacts.getKnownHandlesSet())
-        );
-      }
-    }
   }
 
   private maybeInterceptBasesStub(file: TFile, content: string): void {
@@ -1940,197 +1552,9 @@ export default class AgentPostPlugin extends Plugin {
     }
   }
 
-  private async maybeScrollAgentDocToBottom(file: TFile): Promise<void> {
-    if (file.extension !== "md") return;
-    const cache = this.app.metadataCache.getFileCache(file);
-    let docType = cache?.frontmatter?.type;
-    if (!docType) {
-      const content = await this.app.vault.read(file);
-      const { data } = splitFrontmatter(content);
-      docType = data.type;
-    }
-    if (docType !== "agent-thread" && docType !== "agent-room") return;
-
-    const BOTTOM_MARGIN = 44;
-    let userInterrupted = false;
-    let boundScroller: HTMLElement | null = null;
-    const timers: number[] = [];
-
-    const markInterrupted = () => {
-      userInterrupted = true;
-      for (const id of timers) window.clearTimeout(id);
-      timers.length = 0;
-    };
-
-    const bindInterruptListeners = (el: HTMLElement | null) => {
-      if (!el || boundScroller === el) return;
-      boundScroller = el;
-      const opts: AddEventListenerOptions = { once: true, passive: true };
-      el.addEventListener("wheel", markInterrupted, opts);
-      el.addEventListener("pointerdown", markInterrupted, opts);
-      el.addEventListener("touchstart", markInterrupted, opts);
-    };
-
-    const scrollNow = (isInitial: boolean) => {
-      if (userInterrupted) return;
-      const view = this.app.workspace.getActiveViewOfType(MarkdownView);
-      if (!view || view.file?.path !== file.path) return;
-
-      // Respect explicit #heading / #^block jumps (e.g. clicking an Inbox turn link),
-      // while ignoring Obsidian's persisted cursor line/scroll history on normal file open.
-      const eph = view.leaf.getEphemeralState() as
-        | { subpath?: string }
-        | undefined;
-      if (eph?.subpath) {
-        return;
-      }
-
-      if (view.getMode() === "preview") {
-        const scroller = view.containerEl.querySelector<HTMLElement>(
-          ".markdown-preview-view"
-        );
-        const sizer = scroller?.querySelector<HTMLElement>(
-          ".markdown-preview-sizer"
-        );
-        if (!scroller || !sizer) return;
-        bindInterruptListeners(scroller);
-        const blocks = Array.from(sizer.children).filter(
-          (el): el is HTMLElement =>
-            el instanceof HTMLElement &&
-            !el.classList.contains("markdown-preview-pusher") &&
-            !el.classList.contains("mod-footer") &&
-            el.getBoundingClientRect().height > 0
-        );
-        const lastEl = blocks[blocks.length - 1];
-        if (!lastEl) return;
-        const delta =
-          lastEl.getBoundingClientRect().bottom -
-          (scroller.getBoundingClientRect().bottom - BOTTOM_MARGIN);
-        if (Math.abs(delta) > 2) {
-          scroller.scrollTop = Math.max(0, scroller.scrollTop + delta);
-        }
-        return;
-      }
-
-      const editor = view.editor;
-      const lastLine = editor.lastLine();
-      const docText = editor.getValue();
-      const draft = findDraftZone(docText);
-
-      // Ignore trailing blank lines when finding the visual end of the document
-      let lastNonEmptyLine = lastLine;
-      while (
-        lastNonEmptyLine > 0 &&
-        editor.getLine(lastNonEmptyLine).trim() === ""
-      ) {
-        lastNonEmptyLine--;
-      }
-
-      // Place cursor on the blank draft line right below `## @me` so user can type immediately
-      const cursorLine =
-        draft && draft.headingLine + 2 < draft.gateLine
-          ? draft.headingLine + 2
-          : draft
-            ? Math.min(lastLine, draft.headingLine + 1)
-            : lastNonEmptyLine;
-
-      if (isInitial) {
-        editor.setCursor({
-          line: cursorLine,
-          ch: editor.getLine(cursorLine).length,
-        });
-      }
-
-      const anchorLine = draft
-        ? Math.max(draft.gateLine, lastNonEmptyLine)
-        : lastNonEmptyLine;
-
-      const cm = (editor as unknown as { cm?: EditorView }).cm;
-      if (!cm?.scrollDOM) {
-        editor.scrollIntoView(
-          {
-            from: { line: Math.max(0, anchorLine - 20), ch: 0 },
-            to: { line: anchorLine, ch: 0 },
-          },
-          false
-        );
-        return;
-      }
-
-      bindInterruptListeners(cm.scrollDOM);
-
-      const cmAnchorLine = cm.state.doc.line(
-        Math.min(cm.state.doc.lines, anchorLine + 1)
-      );
-      const anchorPos = cmAnchorLine.to;
-
-      // Align the visual bottom of `.ap-inline-bar` (or the anchor line) to BOTTOM_MARGIN
-      // above the viewport bottom so `## @me` stays pinned at the bottom and recent Agent
-      // messages fill the upper ~80% of the viewport (never scrolling into Obsidian's 50vh overscroll).
-      const alignAnchorToBottom = () => {
-        if (userInterrupted) return;
-        const scroller = cm.scrollDOM;
-        const scrollerRect = scroller.getBoundingClientRect();
-        if (scrollerRect.height <= 0) return;
-
-        const bar = scroller.querySelector<HTMLElement>(".ap-inline-bar");
-        const barRect = bar?.getBoundingClientRect();
-        let anchorBottom: number | null =
-          barRect && barRect.height > 0 ? barRect.bottom : null;
-
-        if (anchorBottom === null) {
-          const coords = cm.coordsAtPos(anchorPos);
-          if (coords) {
-            anchorBottom = coords.bottom;
-          }
-        }
-        if (anchorBottom === null) return;
-
-        const targetBottom = scrollerRect.bottom - BOTTOM_MARGIN;
-        const delta = anchorBottom - targetBottom;
-        if (Math.abs(delta) > 2) {
-          scroller.scrollTop = Math.max(0, scroller.scrollTop + delta);
-        }
-      };
-
-      // Phase 1: ask CM6 to mount & measure lines around the bottom draft zone
-      if (isInitial || !cm.scrollDOM.querySelector(".ap-inline-bar")) {
-        cm.dispatch({
-          effects: EditorView.scrollIntoView(anchorPos, {
-            y: "end",
-            yMargin: BOTTOM_MARGIN + 48,
-          }),
-        });
-      }
-
-      // Phase 2: pin the rendered bottom edge (`.ap-inline-bar` / gate line) precisely to bottom
-      window.requestAnimationFrame(() => {
-        alignAnchorToBottom();
-        window.requestAnimationFrame(() => alignAnchorToBottom());
-      });
-    };
-
-    // Run after initial mount and settle once more after Obsidian finishes layout/height measurements
-    timers.push(window.setTimeout(() => scrollNow(true), 50));
-    timers.push(window.setTimeout(() => scrollNow(false), 180));
-    timers.push(window.setTimeout(() => scrollNow(false), 340));
-  }
-
   private async markOpenedThreadAsRead(file: TFile): Promise<void> {
     if (file.extension !== "md") return;
-    const content = await this.app.vault.read(file);
-    const { data } = splitFrontmatter(content);
-    if (
-      (data.type === "agent-thread" || data.type === "agent-room") &&
-      data.status === "unread"
-    ) {
-      await this.vaultBridge.process(file.path, (doc) =>
-        updateFrontmatter(doc, { status: "idle" })
-      );
-      this.contacts.upsertFromDocument(
-        file.path,
-        await this.vaultBridge.read(file.path)
-      );
+    if (await this.inboxService.markReadIfUnread(file.path)) {
       this.refreshStatusBar();
     }
   }

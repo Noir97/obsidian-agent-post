@@ -1,59 +1,38 @@
 import {
   AgentContact,
   ContactConflict,
-  ProviderId,
   ThreadStatus,
   VaultBridge,
 } from "../types";
 import { splitFrontmatter } from "../protocol/frontmatter";
 import { normalizeHandle } from "../protocol/markdown";
+import {
+  ALL_PROVIDER_IDS,
+  isProviderId,
+  PROVIDER_CATALOG,
+} from "../protocol/providers";
 
-const BUILTIN_CONTACTS: AgentContact[] = [
-  {
-    handle: "codex",
-    aliases: [],
-    provider: "codex",
+const BUILTIN_CONTACTS: AgentContact[] = ALL_PROVIDER_IDS.map((pid) => {
+  const meta = PROVIDER_CATALOG[pid];
+  return {
+    handle: meta.id,
+    aliases: [...meta.builtinAliases],
+    provider: meta.id,
     threadId: "",
     filePath: "",
-    description: "通用 Codex（新建会话或默认路由）",
+    description: meta.builtinDescription,
     status: "idle",
     isBuiltin: true,
-  },
-  {
-    handle: "agy",
-    aliases: ["antigravity"],
-    provider: "agy",
-    threadId: "",
-    filePath: "",
-    description: "通用 Antigravity（新建会话或默认路由）",
-    status: "idle",
-    isBuiltin: true,
-  },
-  {
-    handle: "claude",
-    aliases: ["cc"],
-    provider: "claude",
-    threadId: "",
-    filePath: "",
-    description: "通用 Claude Code（新建会话或默认路由）",
-    status: "idle",
-    isBuiltin: true,
-  },
-  {
-    handle: "workbuddy",
-    aliases: ["wb", "codebuddy"],
-    provider: "workbuddy",
-    threadId: "",
-    filePath: "",
-    description: "通用 WorkBuddy / CodeBuddy（新建会话或默认路由）",
-    status: "idle",
-    isBuiltin: true,
-  },
-];
+  };
+});
 
 /**
  * Maintains the live `@handle -> { provider, threadId, filePath }` Agent Contacts Registry
  * derived purely from `type: agent-thread` Markdown files inside the Vault.
+ *
+ * Single Source of Truth: `byFilePath` holds all named contacts, and `rebuildHandleIndex()`
+ * deterministically derives `byHandle` and `conflicts` on every rebuild/upsert/remove
+ * so removing either side of a duplicate handle cleanly promotes the surviving contact.
  */
 export class ContactsRegistry {
   private byHandle = new Map<string, AgentContact>();
@@ -61,14 +40,43 @@ export class ContactsRegistry {
   private conflicts: ContactConflict[] = [];
 
   constructor() {
-    this.seedBuiltins();
+    this.rebuildHandleIndex();
   }
 
-  private seedBuiltins(): void {
+  private rebuildHandleIndex(): void {
+    this.byHandle.clear();
+    this.conflicts = [];
+
+    // Seed built-in generic providers first; named contacts override them
     for (const c of BUILTIN_CONTACTS) {
       this.byHandle.set(c.handle.toLowerCase(), c);
       for (const alias of c.aliases) {
         this.byHandle.set(alias.toLowerCase(), c);
+      }
+    }
+
+    const ownership = new Map<string, string[]>();
+    for (const [filePath, contact] of this.byFilePath.entries()) {
+      const keys = Array.from(
+        new Set(
+          [contact.handle, ...contact.aliases]
+            .map((h) => normalizeHandle(h).toLowerCase())
+            .filter(Boolean)
+        )
+      );
+      for (const k of keys) {
+        const existing = ownership.get(k) ?? [];
+        existing.push(filePath);
+        ownership.set(k, existing);
+        if (existing.length === 1) {
+          this.byHandle.set(k, contact);
+        }
+      }
+    }
+
+    for (const [handle, paths] of ownership.entries()) {
+      if (paths.length > 1) {
+        this.conflicts.push({ handle, filePaths: paths });
       }
     }
   }
@@ -92,98 +100,32 @@ export class ContactsRegistry {
   }
 
   rebuildFromDocuments(docs: Array<{ path: string; content: string }>): void {
-    this.byHandle.clear();
     this.byFilePath.clear();
-    this.conflicts = [];
-    this.seedBuiltins();
-
-    const ownership = new Map<string, string[]>();
-
     for (const doc of docs) {
       const contact = this.parseContact(doc.path, doc.content);
-      if (!contact) continue;
-      this.byFilePath.set(doc.path, contact);
-
-      const keys = [contact.handle, ...contact.aliases]
-        .map((h) => normalizeHandle(h).toLowerCase())
-        .filter(Boolean);
-
-      for (const k of keys) {
-        const existing = ownership.get(k) ?? [];
-        existing.push(doc.path);
-        ownership.set(k, existing);
-        if (existing.length === 1) {
-          this.byHandle.set(k, contact);
-        }
+      if (contact) {
+        this.byFilePath.set(doc.path, contact);
       }
     }
-
-    for (const [handle, paths] of ownership.entries()) {
-      if (paths.length > 1) {
-        this.conflicts.push({ handle, filePaths: paths });
-      }
-    }
+    this.rebuildHandleIndex();
   }
 
   upsertFromDocument(filePath: string, content: string): AgentContact | null {
-    const prev = this.byFilePath.get(filePath);
-    if (prev) {
-      this.removeFile(filePath);
-    }
     const contact = this.parseContact(filePath, content);
-    if (!contact) return null;
-
-    this.byFilePath.set(filePath, contact);
-    const keys = [contact.handle, ...contact.aliases]
-      .map((h) => normalizeHandle(h).toLowerCase())
-      .filter(Boolean);
-
-    for (const k of keys) {
-      const existing = this.byHandle.get(k);
-      if (existing && !existing.isBuiltin && existing.filePath !== filePath) {
-        const c = this.conflicts.find((x) => x.handle === k);
-        if (c) {
-          if (!c.filePaths.includes(filePath)) c.filePaths.push(filePath);
-        } else {
-          this.conflicts.push({
-            handle: k,
-            filePaths: [existing.filePath, filePath],
-          });
-        }
-      } else {
-        this.byHandle.set(k, contact);
+    if (!contact) {
+      if (this.byFilePath.delete(filePath)) {
+        this.rebuildHandleIndex();
       }
+      return null;
     }
+    this.byFilePath.set(filePath, contact);
+    this.rebuildHandleIndex();
     return contact;
   }
 
   removeFile(filePath: string): void {
-    const existing = this.byFilePath.get(filePath);
-    if (!existing) return;
-    this.byFilePath.delete(filePath);
-    for (const [k, v] of this.byHandle.entries()) {
-      if (!v.isBuiltin && v.filePath === filePath) {
-        this.byHandle.delete(k);
-      }
-    }
-    // Re-seed builtins if shadowed key was removed
-    for (const b of BUILTIN_CONTACTS) {
-      if (!this.byHandle.has(b.handle.toLowerCase())) {
-        this.byHandle.set(b.handle.toLowerCase(), b);
-      }
-      for (const a of b.aliases) {
-        if (!this.byHandle.has(a.toLowerCase())) {
-          this.byHandle.set(a.toLowerCase(), b);
-        }
-      }
-    }
-    // Clean up resolved conflicts
-    this.conflicts = this.conflicts
-      .map((c) => ({
-        handle: c.handle,
-        filePaths: c.filePaths.filter((p) => p !== filePath),
-      }))
-      .filter((c) => c.filePaths.length > 1);
+    if (!this.byFilePath.delete(filePath)) return;
+    this.rebuildHandleIndex();
   }
 
   resolve(handleOrAlias: string): AgentContact | null {
@@ -234,12 +176,7 @@ export class ContactsRegistry {
     if (!hasFrontmatter || data.type !== "agent-thread") return null;
 
     const provider = data.provider;
-    if (
-      provider !== "codex" &&
-      provider !== "agy" &&
-      provider !== "claude" &&
-      provider !== "workbuddy"
-    ) {
+    if (!isProviderId(provider)) {
       return null;
     }
 
@@ -272,7 +209,7 @@ export class ContactsRegistry {
     return {
       handle: rawHandle,
       aliases,
-      provider: provider as ProviderId,
+      provider,
       threadId: typeof data.thread_id === "string" ? data.thread_id.trim() : "",
       host:
         typeof data.host === "string" && data.host.trim()

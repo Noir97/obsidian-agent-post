@@ -170,42 +170,119 @@ function formatScalar(val: unknown): string {
   return s;
 }
 
+function formatFrontmatterEntry(key: string, val: unknown): string {
+  if (Array.isArray(val)) {
+    if (val.length === 0) {
+      return `${key}: []`;
+    }
+    const rendered = val.map((item) => formatScalar(item)).join(", ");
+    return `${key}: [${rendered}]`;
+  }
+  return `${key}: ${formatScalar(val)}`;
+}
+
 export function serializeFrontmatter(data: AgentDocFrontmatter): string {
   const lines: string[] = ["---"];
   for (const [key, val] of Object.entries(data)) {
     if (val === undefined) continue;
-    if (Array.isArray(val)) {
-      if (val.length === 0) {
-        lines.push(`${key}: []`);
-      } else {
-        const rendered = val.map((item) => formatScalar(item)).join(", ");
-        lines.push(`${key}: [${rendered}]`);
-      }
-    } else {
-      lines.push(`${key}: ${formatScalar(val)}`);
-    }
+    lines.push(formatFrontmatterEntry(key, val));
   }
   lines.push("---");
   return lines.join("\n");
 }
 
 /**
- * Updates or inserts YAML frontmatter fields while preserving existing keys and body verbatim.
+ * Surgically patches ONLY the top-level YAML keys specified in `patch`,
+ * preserving all untouched user properties (including Unicode/Chinese keys,
+ * nested YAML objects, block lists, comments, and original key order) verbatim.
+ */
+function patchRawYamlPreservingCustomEntries(
+  rawYaml: string,
+  patch: Partial<AgentDocFrontmatter>
+): string {
+  const patchEntries = Object.entries(patch);
+  if (patchEntries.length === 0) return rawYaml;
+
+  const patchMap = new Map<string, unknown>(patchEntries);
+  const handledKeys = new Set<string>();
+  const lines = rawYaml.split(/\r?\n/);
+  const out: string[] = [];
+
+  // Identify top-level YAML key headers (column 0, non-comment, non-list-item)
+  const isTopLevelKey = (line: string): string | null => {
+    if (!line || /^\s/.test(line) || line.startsWith("#") || line.startsWith("-")) {
+      return null;
+    }
+    const m = /^([^:\s][^:]*?)\s*:/.exec(line);
+    return m ? m[1].trim() : null;
+  };
+
+  let i = 0;
+  while (i < lines.length) {
+    const key = isTopLevelKey(lines[i]);
+    if (key && patchMap.has(key)) {
+      // Advance past any indented continuation lines (block lists / nested maps / multiline scalars)
+      let j = i + 1;
+      while (j < lines.length) {
+        const nextLine = lines[j];
+        if (nextLine.trim() === "") {
+          // Only consume blank lines if followed by an indented continuation of this same key
+          let k = j + 1;
+          while (k < lines.length && lines[k].trim() === "") k++;
+          if (k < lines.length && /^\s+/.test(lines[k])) {
+            j = k;
+            continue;
+          }
+          break;
+        }
+        if (/^\s+/.test(nextLine)) {
+          j++;
+        } else {
+          break;
+        }
+      }
+
+      if (!handledKeys.has(key)) {
+        const val = patchMap.get(key);
+        if (val !== undefined) {
+          out.push(formatFrontmatterEntry(key, val));
+        }
+        handledKeys.add(key);
+      }
+      i = j;
+      continue;
+    }
+
+    out.push(lines[i]);
+    i++;
+  }
+
+  for (const [k, v] of patchMap.entries()) {
+    if (handledKeys.has(k) || v === undefined) continue;
+    out.push(formatFrontmatterEntry(k, v));
+  }
+
+  return out.join("\n");
+}
+
+/**
+ * Updates or inserts YAML frontmatter fields while preserving existing custom YAML
+ * (Unicode keys, nested maps, comments, formatting) and document body verbatim.
  */
 export function updateFrontmatter(
   markdown: string,
   patch: Partial<AgentDocFrontmatter>
 ): string {
   const split = splitFrontmatter(markdown);
-  const merged: AgentDocFrontmatter = { ...split.data };
+  const cleanBody = split.body.replace(/^\r?\n/, "");
+  if (split.hasFrontmatter) {
+    const nextYaml = patchRawYamlPreservingCustomEntries(split.rawYaml, patch);
+    return `---\n${nextYaml}\n---\n\n${cleanBody}`;
+  }
+  const merged: AgentDocFrontmatter = {};
   for (const [k, v] of Object.entries(patch)) {
-    if (v === undefined) {
-      delete merged[k];
-    } else {
-      merged[k] = v;
-    }
+    if (v !== undefined) merged[k] = v;
   }
   const yamlBlock = serializeFrontmatter(merged);
-  const cleanBody = split.body.replace(/^\r?\n/, "");
   return `${yamlBlock}\n\n${cleanBody}`;
 }

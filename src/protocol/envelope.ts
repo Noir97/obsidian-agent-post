@@ -96,3 +96,30 @@ export function buildAgentEnvelope(input: EnvelopeInput): string {
 
   return sections.join("\n\n");
 }
+
+const STEER_PREFIX_RE = /^\[Mid-turn Steering from [^\]]+\]\s*/i;
+
+/**
+ * Strips Agent Post's own envelope / mid-turn steering wrapper when reading back
+ * turns from external CLI transcripts (`rollout.jsonl`, `transcript.jsonl`, etc.).
+ */
+export function stripEnvelopePrefix(text: string): string {
+  const trimmed = text.trim();
+  if (
+    trimmed.startsWith("[Obsidian Agent Post]") ||
+    trimmed.startsWith("[Obsidian Agent Post Envelope]")
+  ) {
+    const marker = "[Message from ";
+    const idx = trimmed.lastIndexOf(marker);
+    if (idx !== -1) {
+      const nl = trimmed.indexOf("\n", idx);
+      if (nl !== -1) {
+        return trimmed.slice(nl + 1).trim();
+      }
+    }
+  }
+  if (STEER_PREFIX_RE.test(trimmed)) {
+    return trimmed.replace(STEER_PREFIX_RE, "").trim();
+  }
+  return trimmed;
+}

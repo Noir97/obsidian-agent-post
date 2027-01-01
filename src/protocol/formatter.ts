@@ -14,6 +14,7 @@ import {
   updateFrontmatter,
 } from "./frontmatter";
 import { findDraftZone } from "./markdown";
+import { stripEnvelopePrefix } from "./envelope";
 import { t } from "../i18n";
 
 export function formatTimestamp(date: Date = new Date()): string {
@@ -175,6 +176,130 @@ export interface CommitUserTurnResult {
   turnSeq: number;
 }
 
+function resolveNextTurnSeq(
+  markdown: string,
+  data: AgentDocFrontmatter
+): number {
+  return typeof data.next_turn_seq === "number" && data.next_turn_seq >= 1
+    ? data.next_turn_seq
+    : inferNextTurnSeq(markdown);
+}
+
+function renderUserTurnBlock(opts: {
+  seq: number;
+  senderHandle: string;
+  timestamp: string;
+  prompt: string;
+  sourceLink?: string;
+  steers?: SteerRecord[];
+  hop?: number;
+  receiptKey?: string;
+}): string {
+  const userHeading = buildTurnHeading(opts.seq, opts.senderHandle, opts.timestamp);
+  const userMetaParts = [`ap:turn=u_${String(opts.seq).padStart(3, "0")}`];
+  userMetaParts.push(`from=${opts.senderHandle}`);
+  if (opts.hop && opts.hop > 0) userMetaParts.push(`hop=${opts.hop}`);
+  if (opts.receiptKey) userMetaParts.push(`done=${opts.receiptKey}`);
+  const userMeta = `%% ${userMetaParts.join(" | ")} %%`;
+
+  const sourceBanner = opts.sourceLink ? `> 来源：${opts.sourceLink}\n\n` : "";
+  const steerBlock = buildSteersCallout(opts.steers ?? []);
+
+  return [
+    `### ${userHeading}`,
+    userMeta,
+    "",
+    `${sourceBanner}${opts.prompt.trim()}`,
+    ...(steerBlock ? ["", steerBlock] : []),
+  ].join("\n");
+}
+
+function renderAssistantTurnBlock(opts: {
+  seq: number;
+  replyHandle: string;
+  provider: ProviderId;
+  replyText: string;
+  durationMs: number;
+  timestamp: string;
+  hydratedLinks?: string[];
+  toolsUsed?: string[];
+  hop?: number;
+  turnId?: string;
+  syncCursor?: string;
+}): { block: string; assistantHeading: string } {
+  const assistantHeading = buildTurnHeading(
+    opts.seq,
+    `@${opts.replyHandle}`,
+    opts.timestamp
+  );
+  const metaTurnId =
+    opts.syncCursor || opts.turnId || `a_${String(opts.seq).padStart(3, "0")}`;
+  const assistantMetaParts = [
+    `ap:turn=${metaTurnId}`,
+    `provider=${opts.provider}`,
+    `from=@${opts.replyHandle}`,
+  ];
+  if (opts.hop && opts.hop > 0) assistantMetaParts.push(`hop=${opts.hop}`);
+  const assistantMeta = `%% ${assistantMetaParts.join(" | ")} %%`;
+
+  const traceCallout = buildTraceCallout(
+    opts.durationMs,
+    opts.hydratedLinks ?? [],
+    opts.toolsUsed ?? []
+  );
+
+  const block = [
+    `### ${assistantHeading}`,
+    assistantMeta,
+    "",
+    ...(traceCallout ? [traceCallout, ""] : []),
+    opts.replyText.trim(),
+  ].join("\n");
+
+  return { block, assistantHeading };
+}
+
+function buildThreadFrontmatterPatch(opts: {
+  existingData: AgentDocFrontmatter;
+  timestamp: string;
+  provider: ProviderId;
+  nextTurnSeq?: number;
+  newStatus?: ThreadStatus;
+  newThreadId?: string;
+  forkedFrom?: string;
+  syncCursor?: string;
+  host?: string;
+  hostId?: string;
+}): Partial<AgentDocFrontmatter> {
+  const fmPatch: Partial<AgentDocFrontmatter> = {
+    updated: opts.timestamp,
+    status: opts.newStatus ?? "idle",
+  };
+  if (opts.nextTurnSeq !== undefined) {
+    fmPatch.next_turn_seq = opts.nextTurnSeq;
+  }
+  if (opts.newThreadId && !opts.existingData.thread_id) {
+    fmPatch.thread_id = opts.newThreadId;
+  } else if (opts.newThreadId && opts.forkedFrom) {
+    fmPatch.thread_id = opts.newThreadId;
+    if (opts.provider === "agy") {
+      fmPatch.app_source = "cli";
+    }
+    fmPatch.forked_from = opts.forkedFrom;
+  }
+  // Only advance `last_synced_turn` when given a verified incremental syncCursor
+  if (opts.syncCursor) {
+    fmPatch.last_synced_turn = opts.syncCursor;
+  }
+  if (opts.host && !opts.existingData.host) {
+    fmPatch.host = opts.host;
+  }
+  if (opts.hostId && !opts.existingData.host_id) {
+    fmPatch.host_id = opts.hostId;
+  }
+  return fmPatch;
+}
+
 /**
  * Immediately commits a sent user turn (`### Txxx · @me`) and replaces the bottom
  * draft zone with a fresh blank `---` + `## @me` + `- [ ] 发送给 @target` so the user
@@ -185,24 +310,16 @@ export function commitUserTurnAndResetDraft(
 ): CommitUserTurnResult {
   const ts = opts.timestamp ?? formatTimestamp();
   const split = splitFrontmatter(opts.markdown);
-  const seq =
-    typeof split.data.next_turn_seq === "number" && split.data.next_turn_seq >= 1
-      ? split.data.next_turn_seq
-      : inferNextTurnSeq(opts.markdown);
+  const seq = resolveNextTurnSeq(opts.markdown, split.data);
 
-  const userHeading = buildTurnHeading(seq, opts.senderHandle, ts);
-  const userMetaParts = [`ap:turn=u_${String(seq).padStart(3, "0")}`];
-  userMetaParts.push(`from=${opts.senderHandle}`);
-  if (opts.hop && opts.hop > 0) userMetaParts.push(`hop=${opts.hop}`);
-  if (opts.receiptKey) userMetaParts.push(`done=${opts.receiptKey}`);
-  const userMeta = `%% ${userMetaParts.join(" | ")} %%`;
-
-  const userBlock = [
-    `### ${userHeading}`,
-    userMeta,
-    "",
-    opts.userPrompt.trim(),
-  ].join("\n");
+  const userBlock = renderUserTurnBlock({
+    seq,
+    senderHandle: opts.senderHandle,
+    timestamp: ts,
+    prompt: opts.userPrompt,
+    hop: opts.hop,
+    receiptKey: opts.receiptKey,
+  });
 
   let nextDoc = insertBeforeDraftZone(opts.markdown, userBlock, {
     replaceDraftZone: true,
@@ -272,6 +389,7 @@ export interface AppendAssistantTurnOptions {
   toolsUsed?: string[];
   hop?: number;
   turnId?: string;
+  syncCursor?: string;
   newThreadId?: string;
   forkedFrom?: string;
   host?: string;
@@ -290,33 +408,19 @@ export function appendAssistantTurn(
 ): { updatedMarkdown: string; assistantHeading: string } {
   const ts = opts.timestamp ?? formatTimestamp();
   const split = splitFrontmatter(opts.markdown);
-  const assistantHeading = buildTurnHeading(
-    opts.turnSeq,
-    `@${opts.replyHandle}`,
-    ts
-  );
-
-  const assistantMetaParts = [
-    `ap:turn=${opts.turnId || `a_${String(opts.turnSeq).padStart(3, "0")}`}`,
-    `provider=${opts.provider}`,
-    `from=@${opts.replyHandle}`,
-  ];
-  if (opts.hop && opts.hop > 0) assistantMetaParts.push(`hop=${opts.hop}`);
-  const assistantMeta = `%% ${assistantMetaParts.join(" | ")} %%`;
-
-  const traceCallout = buildTraceCallout(
-    opts.durationMs,
-    opts.hydratedLinks ?? [],
-    opts.toolsUsed ?? []
-  );
-
-  const replyBlock = [
-    `### ${assistantHeading}`,
-    assistantMeta,
-    "",
-    ...(traceCallout ? [traceCallout, ""] : []),
-    opts.replyText.trim(),
-  ].join("\n");
+  const { block: replyBlock, assistantHeading } = renderAssistantTurnBlock({
+    seq: opts.turnSeq,
+    replyHandle: opts.replyHandle,
+    provider: opts.provider,
+    replyText: opts.replyText,
+    durationMs: opts.durationMs,
+    timestamp: ts,
+    hydratedLinks: opts.hydratedLinks,
+    toolsUsed: opts.toolsUsed,
+    hop: opts.hop,
+    turnId: opts.turnId,
+    syncCursor: opts.syncCursor,
+  });
 
   let nextDoc = insertBeforeDraftZone(opts.markdown, replyBlock, {
     replaceDraftZone: false,
@@ -325,28 +429,17 @@ export function appendAssistantTurn(
       (split.data.handle ? `@${split.data.handle}` : `@${opts.replyHandle}`),
   });
 
-  const fmPatch: Partial<AgentDocFrontmatter> = {
-    updated: ts,
-    status: opts.newStatus ?? "idle",
-  };
-  if (opts.newThreadId && !split.data.thread_id) {
-    fmPatch.thread_id = opts.newThreadId;
-  } else if (opts.newThreadId && opts.forkedFrom) {
-    fmPatch.thread_id = opts.newThreadId;
-    if (opts.provider === "agy") {
-      fmPatch.app_source = "cli";
-    }
-    fmPatch.forked_from = opts.forkedFrom;
-  }
-  if (opts.turnId) {
-    fmPatch.last_synced_turn = opts.turnId;
-  }
-  if (opts.host && !split.data.host) {
-    fmPatch.host = opts.host;
-  }
-  if (opts.hostId && !split.data.host_id) {
-    fmPatch.host_id = opts.hostId;
-  }
+  const fmPatch = buildThreadFrontmatterPatch({
+    existingData: split.data,
+    timestamp: ts,
+    provider: opts.provider,
+    newStatus: opts.newStatus,
+    newThreadId: opts.newThreadId,
+    forkedFrom: opts.forkedFrom,
+    syncCursor: opts.syncCursor,
+    host: opts.host,
+    hostId: opts.hostId,
+  });
 
   nextDoc = updateFrontmatter(nextDoc, fmPatch);
   return {
@@ -386,6 +479,7 @@ export interface AppendTurnPairOptions {
   hop?: number;
   receiptKey?: string;
   turnId?: string;
+  syncCursor?: string;
   newThreadId?: string;
   forkedFrom?: string;
   host?: string;
@@ -411,53 +505,34 @@ export function appendTurnPair(
 ): AppendTurnPairResult {
   const ts = opts.timestamp ?? formatTimestamp();
   const split = splitFrontmatter(opts.markdown);
-  const seq =
-    typeof split.data.next_turn_seq === "number" && split.data.next_turn_seq >= 1
-      ? split.data.next_turn_seq
-      : inferNextTurnSeq(opts.markdown);
+  const seq = resolveNextTurnSeq(opts.markdown, split.data);
 
-  const userHeading = buildTurnHeading(seq, opts.senderHandle, ts);
-  const assistantHeading = buildTurnHeading(seq, `@${opts.replyHandle}`, ts);
+  const userBlock = renderUserTurnBlock({
+    seq,
+    senderHandle: opts.senderHandle,
+    timestamp: ts,
+    prompt: opts.userPrompt,
+    sourceLink: opts.sourceLink,
+    steers: opts.steers,
+    hop: opts.hop,
+    receiptKey: opts.receiptKey,
+  });
 
-  const userMetaParts = [`ap:turn=u_${String(seq).padStart(3, "0")}`];
-  userMetaParts.push(`from=${opts.senderHandle}`);
-  if (opts.hop && opts.hop > 0) userMetaParts.push(`hop=${opts.hop}`);
-  if (opts.receiptKey) userMetaParts.push(`done=${opts.receiptKey}`);
-  const userMeta = `%% ${userMetaParts.join(" | ")} %%`;
+  const { block: assistantBlock, assistantHeading } = renderAssistantTurnBlock({
+    seq,
+    replyHandle: opts.replyHandle,
+    provider: opts.provider,
+    replyText: opts.replyText,
+    durationMs: opts.durationMs,
+    timestamp: ts,
+    hydratedLinks: opts.hydratedLinks,
+    toolsUsed: opts.toolsUsed,
+    hop: opts.hop,
+    turnId: opts.turnId,
+    syncCursor: opts.syncCursor,
+  });
 
-  const sourceBanner = opts.sourceLink
-    ? `> 来源：${opts.sourceLink}\n\n`
-    : "";
-
-  const assistantMetaParts = [
-    `ap:turn=${opts.turnId || `a_${String(seq).padStart(3, "0")}`}`,
-    `provider=${opts.provider}`,
-    `from=@${opts.replyHandle}`,
-  ];
-  if (opts.hop && opts.hop > 0) assistantMetaParts.push(`hop=${opts.hop}`);
-  const assistantMeta = `%% ${assistantMetaParts.join(" | ")} %%`;
-
-  const traceCallout = buildTraceCallout(
-    opts.durationMs,
-    opts.hydratedLinks ?? [],
-    opts.toolsUsed ?? []
-  );
-
-  const steerBlock = buildSteersCallout(opts.steers ?? []);
-
-  const turnBlock = [
-    `### ${userHeading}`,
-    userMeta,
-    "",
-    `${sourceBanner}${opts.userPrompt.trim()}`,
-    ...(steerBlock ? ["", steerBlock] : []),
-    "",
-    `### ${assistantHeading}`,
-    assistantMeta,
-    "",
-    ...(traceCallout ? [traceCallout, ""] : []),
-    opts.replyText.trim(),
-  ].join("\n");
+  const turnBlock = `${userBlock}\n\n${assistantBlock}`;
 
   let nextDoc = insertBeforeDraftZone(opts.markdown, turnBlock, {
     replaceDraftZone: Boolean(opts.replaceDraftZone),
@@ -466,29 +541,18 @@ export function appendTurnPair(
       (split.data.handle ? `@${split.data.handle}` : `@${opts.replyHandle}`),
   });
 
-  const fmPatch: Partial<AgentDocFrontmatter> = {
-    next_turn_seq: seq + 1,
-    updated: ts,
-    status: opts.newStatus ?? "idle",
-  };
-  if (opts.newThreadId && !split.data.thread_id) {
-    fmPatch.thread_id = opts.newThreadId;
-  } else if (opts.newThreadId && opts.forkedFrom) {
-    fmPatch.thread_id = opts.newThreadId;
-    if (opts.provider === "agy") {
-      fmPatch.app_source = "cli";
-    }
-    fmPatch.forked_from = opts.forkedFrom;
-  }
-  if (opts.turnId) {
-    fmPatch.last_synced_turn = opts.turnId;
-  }
-  if (opts.host && !split.data.host) {
-    fmPatch.host = opts.host;
-  }
-  if (opts.hostId && !split.data.host_id) {
-    fmPatch.host_id = opts.hostId;
-  }
+  const fmPatch = buildThreadFrontmatterPatch({
+    existingData: split.data,
+    timestamp: ts,
+    provider: opts.provider,
+    nextTurnSeq: seq + 1,
+    newStatus: opts.newStatus,
+    newThreadId: opts.newThreadId,
+    forkedFrom: opts.forkedFrom,
+    syncCursor: opts.syncCursor,
+    host: opts.host,
+    hostId: opts.hostId,
+  });
 
   nextDoc = updateFrontmatter(nextDoc, fmPatch);
   return {
@@ -499,8 +563,79 @@ export function appendTurnPair(
 }
 
 /**
+ * Extracts the bodies of the most recent Obsidian-originated local turns
+ * (turns whose `ap:turn=` is a local ID like `u_005`, `steer_005_1`, `a_005`)
+ * so `appendExternalTurns()` can suppress a genuine local echo without ever
+ * dropping a brand-new external turn that happens to repeat short text like "OK".
+ */
+function extractRecentLocalEchoCandidates(
+  markdown: string
+): Array<{ role: "user" | "assistant"; text: string }> {
+  const draft = findDraftZone(markdown);
+  const historyPart = draft
+    ? markdown.split(/\r?\n/).slice(0, draft.separatorLine).join("\n")
+    : markdown;
+
+  const headingRe = /^###\s+T\d{3,}\b[^\n]*$/gm;
+  const starts: number[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = headingRe.exec(historyPart)) !== null) {
+    starts.push(m.index);
+  }
+  if (starts.length === 0) return [];
+
+  const recentStarts = starts.slice(-4);
+  const candidates: Array<{ role: "user" | "assistant"; text: string }> = [];
+
+  for (let i = 0; i < recentStarts.length; i++) {
+    const start = recentStarts[i];
+    const end =
+      i + 1 < recentStarts.length ? recentStarts[i + 1] : historyPart.length;
+    const chunk = historyPart.slice(start, end).trim();
+    const lines = chunk.split(/\r?\n/);
+    const metaLine = lines[1] ?? "";
+    const metaMatch = /^%%\s*ap:turn=([^\s|]+)/.exec(metaLine.trim());
+    if (!metaMatch) continue;
+    const id = metaMatch[1];
+    const isLocalUser = /^(?:u_\d+|steer_\d+_\d+)$/.test(id);
+    const isLocalAssistant = /^a_\d+$/.test(id);
+    if (!isLocalUser && !isLocalAssistant) continue;
+
+    // Strip optional collapsible trace callout lines right below meta
+    const bodyLines = lines.slice(2);
+    let bodyStart = 0;
+    while (bodyStart < bodyLines.length && bodyLines[bodyStart].trim() === "") {
+      bodyStart++;
+    }
+    if (
+      isLocalAssistant &&
+      bodyStart < bodyLines.length &&
+      bodyLines[bodyStart].startsWith("> [!note]-")
+    ) {
+      while (bodyStart < bodyLines.length && bodyLines[bodyStart].startsWith(">")) {
+        bodyStart++;
+      }
+    }
+    const bodyText = bodyLines.slice(bodyStart).join("\n").trim();
+    if (bodyText) {
+      candidates.push({
+        role: isLocalUser ? "user" : "assistant",
+        text: bodyText,
+      });
+    }
+  }
+  return candidates;
+}
+
+/**
  * Inserts external synced turns strictly BEFORE the bottom draft zone,
  * preserving any unfinished draft the user has typed at the bottom.
+ *
+ * Deduplication rule (P0-3):
+ * 1. Exact external turn ID (`ap:turn=<id>`) ALWAYS deduplicates.
+ * 2. Local echo suppression ONLY matches exact text against the most recent
+ *    local `u_xxx`/`steer_xxx`/`a_xxx` turns (consumed at most once), so repeated
+ *    short prompts/replies with brand-new external turn IDs are NEVER dropped!
  */
 export function appendExternalTurns(
   markdown: string,
@@ -514,34 +649,35 @@ export function appendExternalTurns(
   }
 
   const split = splitFrontmatter(markdown);
-  let seq =
-    typeof split.data.next_turn_seq === "number" && split.data.next_turn_seq >= 1
-      ? split.data.next_turn_seq
-      : inferNextTurnSeq(markdown);
+  let seq = resolveNextTurnSeq(markdown, split.data);
 
   const blocks: string[] = [];
   let lastTurnId = split.data.last_synced_turn;
+  const localEchoPool = extractRecentLocalEchoCandidates(markdown);
 
   for (const turn of turns) {
-    // Idempotency guard against duplicate turn IDs OR already-present self-sent turn text
-    const trimmed = turn.text
-      .trim()
-      .replace(/^\[Mid-turn Steering from [^\]]+\]\s*/i, "")
-      .trim();
+    const trimmed = stripEnvelopePrefix(turn.text);
     if (!trimmed) {
       lastTurnId = turn.id;
       continue;
     }
-    const fingerprint = trimmed.slice(0, 120);
-    const alreadyInMarkdown =
-      markdown.includes(`ap:turn=${turn.id}`) ||
-      (fingerprint.length >= 4 && markdown.includes(fingerprint)) ||
-      markdown.includes(`\n\n${trimmed}\n`) ||
-      markdown.endsWith(`\n\n${trimmed}`);
-    if (alreadyInMarkdown) {
+
+    // 1. Exact external turn ID check (idempotent across rescans)
+    if (markdown.includes(`ap:turn=${turn.id}`)) {
       lastTurnId = turn.id;
       continue;
     }
+
+    // 2. Local-origin echo suppression (only consumes an exact recent local turn once)
+    const echoIdx = localEchoPool.findIndex(
+      (c) => c.role === turn.role && c.text === trimmed
+    );
+    if (echoIdx !== -1) {
+      localEchoPool.splice(echoIdx, 1);
+      lastTurnId = turn.id;
+      continue;
+    }
+
     const speaker = turn.role === "user" ? "@me" : `@${handle}`;
     const ts = turn.timestamp ?? formatTimestamp();
     const heading = buildTurnHeading(seq, speaker, ts);
@@ -1072,29 +1208,38 @@ export function extractInboxEntries(inboxMarkdown: string): ParsedInboxEntry[] {
 }
 
 /**
+ * Resolves the latest (top-most) checked state per canonical target path.
+ * Shared SSOT used by both `extractCheckedInboxTargets()` and `InboxService`.
+ */
+export function resolveLatestInboxCheckedTargets(
+  entries: Array<{ targetPath: string; checked: boolean }>
+): string[] {
+  const latestByKey = new Map<string, { targetPath: string; checked: boolean }>();
+  for (const entry of entries) {
+    const key = entry.targetPath.toLowerCase();
+    if (!latestByKey.has(key)) {
+      latestByKey.set(key, entry);
+    }
+  }
+  const out: string[] = [];
+  for (const entry of latestByKey.values()) {
+    if (entry.checked) out.push(entry.targetPath);
+  }
+  return out;
+}
+
+/**
  * Extracts target note paths whose MOST RECENT inbox item is checked off (`- [x]`).
  * Older historical `- [x]` lines below a newer unchecked `- [ ]` for the same note
  * are ignored so new replies never get auto-cleared to read.
  */
 export function extractCheckedInboxTargets(inboxMarkdown: string): string[] {
-  const latestByTarget = new Map<string, boolean>();
-  for (const entry of extractInboxEntries(inboxMarkdown)) {
-    const key = entry.rawTarget.toLowerCase();
-    if (!latestByTarget.has(key)) {
-      latestByTarget.set(key, entry.checked);
-    }
-  }
-  const targets: string[] = [];
-  const seen = new Set<string>();
-  for (const entry of extractInboxEntries(inboxMarkdown)) {
-    const key = entry.rawTarget.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    if (latestByTarget.get(key) === true) {
-      targets.push(entry.rawTarget);
-    }
-  }
-  return targets;
+  return resolveLatestInboxCheckedTargets(
+    extractInboxEntries(inboxMarkdown).map((e) => ({
+      targetPath: e.rawTarget,
+      checked: e.checked,
+    }))
+  );
 }
 
 function buildSteersCallout(steers: SteerRecord[]): string {

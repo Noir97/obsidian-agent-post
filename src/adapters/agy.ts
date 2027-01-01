@@ -1,4 +1,3 @@
-import { spawn } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -21,7 +20,13 @@ import {
   resolveExecutable,
   runQuickCommand,
 } from "./base";
+import {
+  readFileTailUtf8,
+  readJsonlTailText,
+  sliceExternalTurns,
+} from "./shared/adapterUtils";
 import { WarmJsonRpcPool, WarmRpcWorker } from "./rpcPool";
+import { stripEnvelopePrefix } from "../protocol/envelope";
 import { formatTimestamp } from "../protocol/formatter";
 
 interface AgySummaryRow {
@@ -186,7 +191,7 @@ export class AgyAdapter implements AgentAdapter {
       summary.transcriptPath || this.findTranscriptPath(summary.externalId);
     if (!transcriptPath || !fs.existsSync(transcriptPath)) return [];
 
-    const raw = fs.readFileSync(transcriptPath, "utf8");
+    const raw = readJsonlTailText(transcriptPath);
     const lines = raw.split(/\r?\n/);
     const allTurns: ExternalTurn[] = [];
 
@@ -233,17 +238,7 @@ export class AgyAdapter implements AgentAdapter {
       }
     }
 
-    if (afterTurnId) {
-      const normalizedCursor = normalizeAgyTurnId(afterTurnId);
-      const idx = allTurns.findIndex(
-        (t) => t.id === afterTurnId || t.id === normalizedCursor
-      );
-      if (idx !== -1) {
-        return allTurns.slice(idx + 1, idx + 1 + limit);
-      }
-    }
-
-    return allTurns.slice(-limit);
+    return sliceExternalTurns(allTurns, afterTurnId, limit, normalizeAgyTurnId);
   }
 
   async hasLocalThread(threadId: string): Promise<boolean> {
@@ -286,18 +281,8 @@ export class AgyAdapter implements AgentAdapter {
     const ageMs = Date.now() - st.mtimeMs;
     if (ageMs > 5 * 60 * 1000) return null;
 
-    const start = Math.max(0, st.size - 32 * 1024);
-    const len = st.size - start;
-    if (len <= 0) return null;
-    const fd = fs.openSync(transcriptPath, "r");
-    let tailText = "";
-    try {
-      const buf = Buffer.alloc(len);
-      fs.readSync(fd, buf, 0, len, start);
-      tailText = buf.toString("utf8");
-    } finally {
-      fs.closeSync(fd);
-    }
+    const tailText = readFileTailUtf8(transcriptPath, st.size, 32 * 1024);
+    if (!tailText) return null;
 
     const detected = detectAgyTranscriptRunningState(tailText, ageMs);
     if (!detected) return null;
@@ -735,10 +720,14 @@ export class AgyAdapter implements AgentAdapter {
           message: "Antigravity 已完成回复",
         });
 
+        const normalizedTurnId = lastMessageId
+          ? normalizeAgyTurnId(lastMessageId)
+          : undefined;
         return {
           threadId: activeSessionId,
           replyText,
-          turnId: lastMessageId ? normalizeAgyTurnId(lastMessageId) : undefined,
+          turnId: normalizedTurnId,
+          syncCursor: normalizedTurnId,
           durationMs: Date.now() - startedAt,
           toolsUsed,
         };
@@ -885,24 +874,4 @@ function normalizeAgyTurnId(raw: string): string {
   const m = /^step[-_](\d+)$/i.exec(raw.trim());
   if (m) return `agy_step_${m[1]}`;
   return raw.trim();
-}
-
-function stripEnvelopePrefix(text: string): string {
-  let out = text.trim();
-  if (/^\[Mid-turn Steering from [^\]]+\]/i.test(out)) {
-    const nl = out.indexOf("\n");
-    out = nl !== -1 ? out.slice(nl + 1).trim() : "";
-  }
-  const marker = "[Message from ";
-  if (
-    out.startsWith("[Obsidian Agent Post Envelope]") ||
-    out.startsWith("[Obsidian Agent Post]")
-  ) {
-    const idx = out.lastIndexOf(marker);
-    if (idx !== -1) {
-      const nl = out.indexOf("\n", idx);
-      if (nl !== -1) return out.slice(nl + 1).trim();
-    }
-  }
-  return out;
 }

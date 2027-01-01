@@ -130,7 +130,11 @@ export function loadLocalDeviceConfig(
   try {
     const raw = window.localStorage.getItem(DEVICE_CONFIG_KEY);
     if (!raw) {
-      saveLocalDeviceConfig(fallback);
+      // Never pollute shared/empty localStorage with ephemeral Mobile / `dev:mobile` defaults;
+      // keep effective runtime role = "client" in memory without persisting it over Desktop config.
+      if (!hints?.isMobile) {
+        saveLocalDeviceConfig(fallback);
+      }
       return fallback;
     }
     const parsed = JSON.parse(raw) as Partial<LocalDeviceConfig>;

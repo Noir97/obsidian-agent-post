@@ -2,6 +2,7 @@ import { App, TFile } from "obsidian";
 import { ActiveRunState } from "../engine/relay";
 import { ExternalActiveRun } from "../engine/sync";
 import { t } from "../i18n";
+import { isProviderId, PROVIDER_CATALOG } from "../protocol/providers";
 import { ContactsRegistry } from "../registry/contacts";
 import { AgentPostSettings, ProviderId, ThreadStatus } from "../types";
 
@@ -114,28 +115,16 @@ export function resolveThreadBadgeSpec(input: ThreadBadgeInput): ThreadBadgeSpec
   const platformName =
     input.docType === "agent-room"
       ? "Room"
-      : input.provider === "codex"
-        ? "Codex"
-        : input.provider === "agy"
-          ? "Antigravity"
-          : input.provider === "claude"
-            ? "Claude Code"
-            : input.provider === "workbuddy"
-              ? "WorkBuddy"
-              : "Agent";
+      : input.provider
+        ? PROVIDER_CATALOG[input.provider].displayName
+        : "Agent";
 
   const platformTag =
     input.docType === "agent-room"
       ? "ROOM"
-      : input.provider === "codex"
-        ? "CODEX"
-        : input.provider === "agy"
-          ? "AGY"
-          : input.provider === "claude"
-            ? "CLAUDE"
-            : input.provider === "workbuddy"
-              ? "WB"
-              : "AGENT";
+      : input.provider
+        ? PROVIDER_CATALOG[input.provider].explorerTag
+        : "AGENT";
 
   let statusLabel = t("badge.idle");
   let badgeText = platformTag;
@@ -565,13 +554,9 @@ export class FileExplorerStatusDecorator {
     }
 
     const rawProvider = fm?.provider ?? contact?.provider;
-    const provider: ProviderId | undefined =
-      rawProvider === "codex" ||
-      rawProvider === "agy" ||
-      rawProvider === "claude" ||
-      rawProvider === "workbuddy"
-        ? rawProvider
-        : undefined;
+    const provider: ProviderId | undefined = isProviderId(rawProvider)
+      ? rawProvider
+      : undefined;
 
     const status = normalizeThreadStatus(fm?.status ?? contact?.status);
     const handle =

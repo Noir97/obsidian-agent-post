@@ -325,7 +325,6 @@ export function scanTriggers(
 
   // 1. Check bottom draft gate first (for agent-thread & agent-room)
   const draftZone = isAgentDoc ? findDraftZone(markdown) : null;
-  const skipLineIndices = new Set<number>();
 
   if (draftZone && draftZone.checked && draftZone.draftText.length > 0) {
     let targets = filterKnownHandles(draftZone.targets, options.knownHandles);
@@ -377,7 +376,6 @@ export function scanTriggers(
         draftHeadingLine: draftZone.headingLine,
         receiptKey: key,
       });
-      skipLineIndices.add(draftZone.gateLine);
     }
   }
 
@@ -396,7 +394,6 @@ export function scanTriggers(
     if (draftZone && i >= draftZone.headingLine) {
       break;
     }
-    if (skipLineIndices.has(i)) continue;
 
     const line = lines[i];
     const s = line.trim();
@@ -429,8 +426,35 @@ export function scanTriggers(
       continue;
     }
 
-    // Skip already processed lines
+    // Skip already processed lines, but STILL advance occurrenceCounter for their signature
+    // so adding a brand-new identical `- [x] @A repeat` later in the same note gets occ = 1
+    // instead of colliding with the historical occ = 0 receipt!
     if (PROCESSED_MARKER_RE.test(line)) {
+      const strippedLine = line
+        .replace(/[ \t]*%%\s*ap:(?:done|sent|running|error)=[^%\n]+%%/g, "")
+        .trimEnd();
+      const processedInline = CHECKED_INLINE_PREFIX_RE.exec(strippedLine);
+      if (processedInline) {
+        const parsedInline = parseMentionAndPrompt(
+          processedInline[1],
+          options.knownHandles
+        );
+        if (parsedInline) {
+          const sig = `inline|${parsedInline.targets.join(",")}|${parsedInline.prompt}|${parsedInline.destination ?? ""}`;
+          occurrenceCounter.set(sig, (occurrenceCounter.get(sig) ?? 0) + 1);
+        }
+      }
+      if (options.autoTriggerHiddenComments && strippedLine.includes("%%")) {
+        const cleanProcessed = strippedLine.replace(/`[^`]*`/g, "");
+        HIDDEN_COMMENT_RE.lastIndex = 0;
+        let pm: RegExpExecArray | null;
+        while ((pm = HIDDEN_COMMENT_RE.exec(cleanProcessed)) !== null) {
+          const parsedComment = parseMentionAndPrompt(pm[1], options.knownHandles);
+          if (!parsedComment) continue;
+          const sig = `hidden|${parsedComment.targets.join(",")}|${parsedComment.prompt}|${parsedComment.destination ?? ""}`;
+          occurrenceCounter.set(sig, (occurrenceCounter.get(sig) ?? 0) + 1);
+        }
+      }
       gap = true;
       continue;
     }
