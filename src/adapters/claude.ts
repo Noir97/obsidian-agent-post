@@ -25,7 +25,11 @@ import {
   sniffImageMime,
 } from "./shared/adapterUtils";
 import { runStreamJsonTurn } from "./shared/streamJsonRunner";
-import { isRoomEnvelope, stripEnvelopePrefix } from "../protocol/envelope";
+import {
+  extractEnvelopeMessageId,
+  isRoomEnvelope,
+  stripEnvelopePrefix,
+} from "../protocol/envelope";
 import { formatTimestamp } from "../protocol/formatter";
 
 export { encodeImageBlock, sniffImageMime };
@@ -459,6 +463,8 @@ function inspectClaudeJsonlHeadTail(
 export function parseClaudeJsonlTurns(raw: string): ExternalTurn[] {
   const lines = raw.split(/\r?\n/);
   const turns: ExternalTurn[] = [];
+  let pendingUserMessageId: string | undefined;
+  let pendingUserFromRoom = false;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i].trim();
@@ -487,13 +493,29 @@ export function parseClaudeJsonlTurns(raw: string): ExternalTurn[] {
         ? `claude_${obj.uuid}`
         : `claude_line_${i}`;
 
-    turns.push({
-      id,
-      role: type === "user" ? "user" : "assistant",
-      text: cleaned,
-      timestamp,
-      ...(type === "user" && isRoomEnvelope(text) ? { fromRoom: true } : {}),
-    });
+    if (type === "user") {
+      const fromRoom = isRoomEnvelope(text);
+      const msgId = extractEnvelopeMessageId(text);
+      pendingUserMessageId = msgId;
+      pendingUserFromRoom = fromRoom;
+      turns.push({
+        id,
+        role: "user",
+        text: cleaned,
+        timestamp,
+        ...(fromRoom ? { fromRoom: true } : {}),
+        ...(msgId ? { messageId: msgId } : {}),
+      });
+    } else {
+      turns.push({
+        id,
+        role: "assistant",
+        text: cleaned,
+        timestamp,
+        ...(pendingUserFromRoom ? { fromRoom: true } : {}),
+        ...(pendingUserMessageId ? { replyToMessageId: pendingUserMessageId } : {}),
+      });
+    }
   }
 
   return turns;

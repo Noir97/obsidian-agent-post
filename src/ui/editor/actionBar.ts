@@ -10,6 +10,11 @@ import { ExternalActiveRun } from "../../engine/sync";
 import { t } from "../../i18n";
 import { UNCHECKED_DRAFT_GATE_RE } from "../../protocol/markdown";
 import {
+  findLatestPendingAction,
+  PendingActionDecision,
+  PendingActionRecord,
+} from "../../protocol/pendingAction";
+import {
   bindButtonTap,
   refreshThreadWidgetEffect,
   resolveEditorFilePath,
@@ -23,6 +28,8 @@ class DraftActionBarWidget extends WidgetType {
   private readonly remoteOwnerLabel: string | null;
   private readonly remoteRunningOwner: string | null;
   private readonly isMobile: boolean;
+  private readonly pendingAction: PendingActionRecord | null;
+  private readonly pendingActionSig: string;
   private cleanupFns = new WeakMap<HTMLElement, () => void>();
 
   constructor(
@@ -33,6 +40,7 @@ class DraftActionBarWidget extends WidgetType {
     remoteOwnerLabel: string | null,
     remoteRunningOwner: string | null,
     isMobile: boolean,
+    pendingAction: PendingActionRecord | null,
     private callbacks: ThreadWidgetCallbacks
   ) {
     super();
@@ -43,6 +51,10 @@ class DraftActionBarWidget extends WidgetType {
     this.remoteOwnerLabel = remoteOwnerLabel;
     this.remoteRunningOwner = remoteRunningOwner;
     this.isMobile = isMobile;
+    this.pendingAction = pendingAction;
+    this.pendingActionSig = pendingAction
+      ? `${pendingAction.actionId}|${pendingAction.state}|${pendingAction.reason}|${pendingAction.target}`
+      : "";
   }
 
   /**
@@ -58,12 +70,18 @@ class DraftActionBarWidget extends WidgetType {
       this.runReceiptKey === other.runReceiptKey &&
       this.remoteOwnerLabel === other.remoteOwnerLabel &&
       this.remoteRunningOwner === other.remoteRunningOwner &&
-      this.isMobile === other.isMobile
+      this.isMobile === other.isMobile &&
+      this.pendingActionSig === other.pendingActionSig
     );
   }
 
   toDOM(): HTMLElement {
     const host = createDiv({ cls: "ap-inline-bar-host" });
+
+    if (!this.isRunning && this.pendingAction) {
+      this.renderPendingActionBanner(host, this.pendingAction);
+    }
+
     const wrap = host.createDiv();
 
     if (this.isRunning) {
@@ -83,6 +101,99 @@ class DraftActionBarWidget extends WidgetType {
 
     this.renderIdleBar(wrap);
     return host;
+  }
+
+  private renderPendingActionBanner(
+    host: HTMLElement,
+    action: PendingActionRecord
+  ): void {
+    const variantCls =
+      action.reason === "needs_reconcile"
+        ? "ap-pending-action-reconcile"
+        : "ap-pending-action-waiting";
+    const banner = host.createDiv({
+      cls: `ap-pending-action-banner ${variantCls}`,
+    });
+
+    const titleText =
+      action.reason === "max_hops"
+        ? t("action.maxHopsTitle", {
+            hop: Math.max(1, action.hop - 1),
+            target: action.target,
+          })
+        : action.reason === "manual_approval"
+          ? t("action.manualTitle", { target: action.target })
+          : t("action.reconcileTitle", { target: action.target });
+
+    banner.createDiv({ cls: "ap-pending-action-title", text: titleText });
+
+    const actionsRow = banner.createDiv({ cls: "ap-bar-actions" });
+    let submitted = false;
+    const lockAndResolve = (
+      decision: PendingActionDecision,
+      btns: HTMLButtonElement[]
+    ) => {
+      if (submitted) return;
+      submitted = true;
+      for (const b of btns) b.disabled = true;
+      this.callbacks.onResolvePendingAction?.(
+        this.filePath,
+        action.actionId,
+        decision
+      );
+    };
+
+    if (action.reason === "max_hops") {
+      const continueBtn = actionsRow.createEl("button", {
+        cls: "ap-inline-btn ap-inline-btn-primary mod-cta",
+        text: t("action.continueRelay"),
+        attr: { type: "button" },
+      });
+      const endBtn = actionsRow.createEl("button", {
+        cls: "ap-inline-btn",
+        text: t("action.endRelay"),
+        attr: { type: "button" },
+      });
+      const btns = [continueBtn, endBtn];
+      bindButtonTap(continueBtn, () => lockAndResolve("approve", btns));
+      bindButtonTap(endBtn, () => lockAndResolve("dismiss", btns));
+    } else if (action.reason === "manual_approval") {
+      const allowBtn = actionsRow.createEl("button", {
+        cls: "ap-inline-btn ap-inline-btn-primary mod-cta",
+        text: t("action.allow"),
+        attr: { type: "button" },
+      });
+      const rejectBtn = actionsRow.createEl("button", {
+        cls: "ap-inline-btn",
+        text: t("action.reject"),
+        attr: { type: "button" },
+      });
+      const btns = [allowBtn, rejectBtn];
+      bindButtonTap(allowBtn, () => lockAndResolve("approve", btns));
+      bindButtonTap(rejectBtn, () => lockAndResolve("dismiss", btns));
+    } else {
+      const detailsBtn = actionsRow.createEl("button", {
+        cls: "ap-inline-btn",
+        text: t("action.viewDetails"),
+        attr: { type: "button" },
+      });
+      const confirmBtn = actionsRow.createEl("button", {
+        cls: "ap-inline-btn ap-inline-btn-primary mod-cta",
+        text: t("action.confirmDone"),
+        attr: { type: "button" },
+      });
+      const retryBtn = actionsRow.createEl("button", {
+        cls: "ap-inline-btn ap-inline-btn-danger",
+        text: t("action.explicitRetry"),
+        attr: { type: "button" },
+      });
+      const lockBtns = [confirmBtn, retryBtn];
+      bindButtonTap(detailsBtn, () =>
+        this.callbacks.onInspectPendingAction?.(this.filePath, action)
+      );
+      bindButtonTap(confirmBtn, () => lockAndResolve("confirm_done", lockBtns));
+      bindButtonTap(retryBtn, () => lockAndResolve("explicit_retry", lockBtns));
+    }
   }
 
   destroy(dom: HTMLElement): void {
@@ -326,6 +437,7 @@ interface ActionBarFieldState {
   decorations: DecorationSet;
   gateLineFrom: number | null;
   fmEndOffset: number;
+  pendingActionLineTo: number | null;
 }
 
 function findFrontmatterEndOffset(doc: EditorState["doc"]): number {
@@ -345,7 +457,12 @@ function buildActionBarState(
 ): ActionBarFieldState {
   const filePath = resolveEditorFilePath(state, callbacks);
   if (!filePath) {
-    return { decorations: Decoration.none, gateLineFrom: null, fmEndOffset: 0 };
+    return {
+      decorations: Decoration.none,
+      gateLineFrom: null,
+      fmEndOffset: 0,
+      pendingActionLineTo: null,
+    };
   }
 
   const doc = state.doc;
@@ -353,7 +470,12 @@ function buildActionBarState(
   const isThread = headText.includes("type: agent-thread");
   const isRoom = headText.includes("type: agent-room");
   if (!isThread && !isRoom) {
-    return { decorations: Decoration.none, gateLineFrom: null, fmEndOffset: 0 };
+    return {
+      decorations: Decoration.none,
+      gateLineFrom: null,
+      fmEndOffset: 0,
+      pendingActionLineTo: null,
+    };
   }
 
   const fmEndOffset = findFrontmatterEndOffset(doc);
@@ -364,6 +486,19 @@ function buildActionBarState(
   const remoteRunningOwner =
     !run && !extRun ? callbacks.getRemoteRunningOwner?.(filePath) ?? null : null;
   const isMobile = Boolean(callbacks.isMobile?.());
+  const tailOffset = doc.length > 24000 ? doc.length - 24000 : 0;
+  const pendingAction =
+    !run && !extRun
+      ? findLatestPendingAction(
+          tailOffset > 0 ? doc.sliceString(tailOffset, doc.length) : doc.toString()
+        )
+      : null;
+  let pendingActionLineTo: number | null = null;
+  if (pendingAction) {
+    const startLineNum = tailOffset > 0 ? doc.lineAt(tailOffset).number : 1;
+    const absLineNum = Math.min(doc.lines, startLineNum + pendingAction.lineIndex);
+    pendingActionLineTo = doc.line(absLineNum).to;
+  }
   const builder = new RangeSetBuilder<Decoration>();
 
   let targetLineNum = -1;
@@ -376,7 +511,7 @@ function buildActionBarState(
     if (ln < doc.lines - 80) break;
   }
 
-  if (targetLineNum === -1 && (run || extRun)) {
+  if (targetLineNum === -1 && (run || extRun || pendingAction)) {
     targetLineNum = doc.lines;
   }
 
@@ -394,6 +529,7 @@ function buildActionBarState(
           remoteOwnerLabel,
           remoteRunningOwner,
           isMobile,
+          pendingAction,
           callbacks
         ),
         block: true,
@@ -404,10 +540,16 @@ function buildActionBarState(
       decorations: builder.finish(),
       gateLineFrom: line.from,
       fmEndOffset,
+      pendingActionLineTo,
     };
   }
 
-  return { decorations: builder.finish(), gateLineFrom: null, fmEndOffset };
+  return {
+    decorations: builder.finish(),
+    gateLineFrom: null,
+    fmEndOffset,
+    pendingActionLineTo,
+  };
 }
 
 export function createActionBarField(callbacks: ThreadWidgetCallbacks) {
@@ -427,21 +569,29 @@ export function createActionBarField(callbacks: ThreadWidgetCallbacks) {
       }
 
       // Fast-path during normal typing & iOS/macOS CJK IME composition:
-      // if all edits are strictly between frontmatter and the existing bottom gate line
-      // without introducing a new `- [ ]` checkbox gate, map the existing block widget
-      // in O(1) instead of rebuilding the DecorationSet on every composition event.
+      // if all edits are strictly between frontmatter (and any pending action line) and the
+      // existing bottom gate line without introducing checkbox/action markers, map the existing
+      // block widget in O(1) instead of rebuilding the DecorationSet on every composition event.
       if (prev.gateLineFrom !== null) {
         const gateFrom = prev.gateLineFrom;
-        const fmEnd = prev.fmEndOffset;
+        const safeUpperBound = Math.max(
+          prev.fmEndOffset,
+          prev.pendingActionLineTo ?? 0
+        );
         let safeToMap = true;
         tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
           if (!safeToMap) return;
-          if (fromA <= fmEnd || toA >= gateFrom) {
+          if (fromA <= safeUpperBound || toA >= gateFrom) {
             safeToMap = false;
             return;
           }
           const ins = inserted.toString();
-          if (ins.includes("[ ]") || ins.includes("[x]") || ins.includes("[X]")) {
+          if (
+            ins.includes("[ ]") ||
+            ins.includes("[x]") ||
+            ins.includes("[X]") ||
+            ins.includes("ap:action=")
+          ) {
             safeToMap = false;
           }
         });
@@ -449,7 +599,8 @@ export function createActionBarField(callbacks: ThreadWidgetCallbacks) {
           return {
             decorations: prev.decorations.map(tr.changes),
             gateLineFrom: tr.changes.mapPos(gateFrom),
-            fmEndOffset: fmEnd,
+            fmEndOffset: prev.fmEndOffset,
+            pendingActionLineTo: prev.pendingActionLineTo,
           };
         }
       }

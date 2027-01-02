@@ -19,7 +19,11 @@ import {
 } from "./base";
 import { readJsonlTailText, sliceExternalTurns } from "./shared/adapterUtils";
 import { runStreamJsonTurn } from "./shared/streamJsonRunner";
-import { isRoomEnvelope, stripEnvelopePrefix } from "../protocol/envelope";
+import {
+  extractEnvelopeMessageId,
+  isRoomEnvelope,
+  stripEnvelopePrefix,
+} from "../protocol/envelope";
 import { formatTimestamp } from "../protocol/formatter";
 
 interface WorkBuddySessionRow {
@@ -507,6 +511,8 @@ export class WorkBuddyAdapter implements AgentAdapter {
 export function parseWorkBuddyJsonlTurns(raw: string): ExternalTurn[] {
   const lines = raw.split(/\r?\n/);
   const turns: ExternalTurn[] = [];
+  let pendingUserMessageId: string | undefined;
+  let pendingUserFromRoom = false;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i].trim();
@@ -558,13 +564,29 @@ export function parseWorkBuddyJsonlTurns(raw: string): ExternalTurn[] {
           ? `wb_${obj.uuid}`
           : `wb_line_${i}`;
 
-    turns.push({
-      id,
-      role,
-      text: cleaned,
-      timestamp,
-      ...(role === "user" && isRoomEnvelope(text) ? { fromRoom: true } : {}),
-    });
+    if (role === "user") {
+      const fromRoom = isRoomEnvelope(text);
+      const msgId = extractEnvelopeMessageId(text);
+      pendingUserMessageId = msgId;
+      pendingUserFromRoom = fromRoom;
+      turns.push({
+        id,
+        role,
+        text: cleaned,
+        timestamp,
+        ...(fromRoom ? { fromRoom: true } : {}),
+        ...(msgId ? { messageId: msgId } : {}),
+      });
+    } else {
+      turns.push({
+        id,
+        role,
+        text: cleaned,
+        timestamp,
+        ...(pendingUserFromRoom ? { fromRoom: true } : {}),
+        ...(pendingUserMessageId ? { replyToMessageId: pendingUserMessageId } : {}),
+      });
+    }
   }
 
   return turns;

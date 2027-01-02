@@ -26,7 +26,11 @@ import {
   readJsonlTailLines,
   sliceExternalTurns,
 } from "./shared/adapterUtils";
-import { isRoomEnvelope, stripEnvelopePrefix } from "../protocol/envelope";
+import {
+  extractEnvelopeMessageId,
+  isRoomEnvelope,
+  stripEnvelopePrefix,
+} from "../protocol/envelope";
 import { formatTimestamp } from "../protocol/formatter";
 
 interface CodexJsonRpcMessage {
@@ -162,6 +166,8 @@ export class CodexAdapter implements AgentAdapter {
       fromByteOffset,
     });
     const allTurns: ExternalTurn[] = [];
+    let pendingUserMessageId: string | undefined;
+    let pendingUserFromRoom = false;
 
     for (const entry of lines) {
       const line = entry.text.trim();
@@ -211,13 +217,37 @@ export class CodexAdapter implements AgentAdapter {
         ? `codex_off_${entry.byteOffset}`
         : `codex_line_${entry.lineIndex}`;
 
-      allTurns.push({
-        id,
-        role,
-        text: cleaned,
-        timestamp,
-        ...(role === "user" && isRoomEnvelope(fullText) ? { fromRoom: true } : {}),
-      });
+      if (role === "user") {
+        const fromRoom = isRoomEnvelope(fullText);
+        const msgId = extractEnvelopeMessageId(fullText);
+        pendingUserMessageId = msgId;
+        pendingUserFromRoom = fromRoom;
+        allTurns.push({
+          id,
+          role,
+          text: cleaned,
+          timestamp,
+          ...(fromRoom ? { fromRoom: true } : {}),
+          ...(msgId ? { messageId: msgId } : {}),
+        });
+      } else {
+        const phase = typeof payload.phase === "string" ? payload.phase : undefined;
+        const completionState =
+          phase === "final_answer"
+            ? ("final" as const)
+            : phase === "commentary"
+              ? ("intermediate" as const)
+              : undefined;
+        allTurns.push({
+          id,
+          role,
+          text: cleaned,
+          timestamp,
+          ...(pendingUserFromRoom ? { fromRoom: true } : {}),
+          ...(pendingUserMessageId ? { replyToMessageId: pendingUserMessageId } : {}),
+          ...(completionState ? { completionState } : {}),
+        });
+      }
     }
 
     return sliceExternalTurns(allTurns, afterTurnId, limit);

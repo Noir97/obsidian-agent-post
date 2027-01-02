@@ -6,6 +6,14 @@ import {
 } from "../types";
 
 export interface ActiveRunState {
+  /** Unique identifier for this specific execution attempt. */
+  runId: string;
+  /** Collaboration chain identifier shared across linked relay hops. */
+  chainId: string;
+  /** Optional long-running Goal identifier. */
+  goalId?: string;
+  /** Canonical Agent Session key (`provider:threadId` / fallback) for session-level serialization. */
+  sessionKey: string;
   filePath: string;
   receiptKey: string;
   targetHandle: string;
@@ -126,6 +134,17 @@ export class RunRegistry implements RunQuery {
     let count = 0;
     for (const run of this.runs.values()) {
       if (run.filePath === filePath || run.targetFilePath === filePath) {
+        run.abortController.abort();
+        count++;
+      }
+    }
+    return count;
+  }
+
+  cancelChain(chainId: string): number {
+    let count = 0;
+    for (const run of this.runs.values()) {
+      if (run.chainId === chainId) {
         run.abortController.abort();
         count++;
       }

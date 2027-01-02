@@ -13,7 +13,12 @@ import {
   updateFrontmatter,
 } from "./frontmatter";
 import { findDraftZone } from "./markdown";
-import { isRoomEnvelope, isSilentRoomReply, stripEnvelopePrefix } from "./envelope";
+import {
+  extractEnvelopeMessageId,
+  isRoomEnvelope,
+  isSilentRoomReply,
+  stripEnvelopePrefix,
+} from "./envelope";
 import { t } from "../i18n";
 
 export function formatTimestamp(date: Date = new Date()): string {
@@ -164,6 +169,7 @@ export interface CommitUserTurnOptions {
   senderHandle: string;
   nextDefaultTarget: string;
   receiptKey?: string;
+  messageId?: string;
   hop?: number;
   timestamp?: string;
 }
@@ -191,6 +197,7 @@ function renderUserTurnBlock(opts: {
   steers?: SteerRecord[];
   hop?: number;
   receiptKey?: string;
+  messageId?: string;
   origin?: "room" | "external";
 }): string {
   const userHeading = buildTurnHeading(opts.seq, opts.senderHandle, opts.timestamp);
@@ -199,6 +206,7 @@ function renderUserTurnBlock(opts: {
   if (opts.origin) userMetaParts.push(`origin=${opts.origin}`);
   if (opts.hop && opts.hop > 0) userMetaParts.push(`hop=${opts.hop}`);
   if (opts.receiptKey) userMetaParts.push(`done=${opts.receiptKey}`);
+  if (opts.messageId) userMetaParts.push(`mid=${opts.messageId}`);
   const userMeta = `%% ${userMetaParts.join(" | ")} %%`;
 
   const sourceBanner = opts.sourceLink ? `> 来源：${opts.sourceLink}\n\n` : "";
@@ -225,6 +233,8 @@ function renderAssistantTurnBlock(opts: {
   hop?: number;
   turnId?: string;
   syncCursor?: string;
+  messageId?: string;
+  replyToMessageId?: string;
   origin?: "room" | "external";
 }): { block: string; assistantHeading: string } {
   const assistantHeading = buildTurnHeading(
@@ -241,6 +251,8 @@ function renderAssistantTurnBlock(opts: {
   ];
   if (opts.origin) assistantMetaParts.push(`origin=${opts.origin}`);
   if (opts.hop && opts.hop > 0) assistantMetaParts.push(`hop=${opts.hop}`);
+  if (opts.messageId) assistantMetaParts.push(`mid=${opts.messageId}`);
+  if (opts.replyToMessageId) assistantMetaParts.push(`reply_to=${opts.replyToMessageId}`);
   const assistantMeta = `%% ${assistantMetaParts.join(" | ")} %%`;
 
   const traceCallout = buildTraceCallout(
@@ -324,6 +336,7 @@ export function commitUserTurnAndResetDraft(
     prompt: opts.userPrompt,
     hop: opts.hop,
     receiptKey: opts.receiptKey,
+    messageId: opts.messageId,
   });
 
   let nextDoc = insertBeforeDraftZone(opts.markdown, userBlock, {
@@ -402,6 +415,8 @@ export interface AppendAssistantTurnOptions {
   hop?: number;
   turnId?: string;
   syncCursor?: string;
+  messageId?: string;
+  replyToMessageId?: string;
   envelopeHash?: string;
   newThreadId?: string;
   forkedFrom?: string;
@@ -433,6 +448,8 @@ export function appendAssistantTurn(
     hop: opts.hop,
     turnId: opts.turnId,
     syncCursor: opts.syncCursor,
+    messageId: opts.messageId,
+    replyToMessageId: opts.replyToMessageId,
   });
 
   let nextDoc = insertBeforeDraftZone(opts.markdown, replyBlock, {
@@ -494,6 +511,9 @@ export interface AppendTurnPairOptions {
   receiptKey?: string;
   turnId?: string;
   syncCursor?: string;
+  userMessageId?: string;
+  assistantMessageId?: string;
+  replyToMessageId?: string;
   origin?: "room" | "external";
   envelopeHash?: string;
   newThreadId?: string;
@@ -532,6 +552,7 @@ export function appendTurnPair(
     steers: opts.steers,
     hop: opts.hop,
     receiptKey: opts.receiptKey,
+    messageId: opts.userMessageId,
     origin: opts.origin,
   });
 
@@ -547,6 +568,8 @@ export function appendTurnPair(
     hop: opts.hop,
     turnId: opts.turnId,
     syncCursor: opts.syncCursor,
+    messageId: opts.assistantMessageId,
+    replyToMessageId: opts.replyToMessageId ?? opts.userMessageId,
     origin: opts.origin,
   });
 
@@ -705,15 +728,86 @@ function extractRecentLocalEchoCandidates(
   return candidates;
 }
 
+interface TurnMetaIndex {
+  turnIds: Set<string>;
+  mids: Set<string>;
+  /**
+   * `reply_to=` IDs belonging to local/mirrored Obsidian replies (NOT `origin=external`).
+   * Because one external user request can produce multiple external assistant messages
+   * (e.g. Codex `commentary` + `final_answer`), `reply_to` is a relationship rather than
+   * a unique external turn ID — only local/mirrored replies use `localReplyTos` to suppress
+   * echo duplicates, while external assistant messages deduplicate by exact `ap:turn=<id>`.
+   */
+  localReplyTos: Set<string>;
+}
+
+/**
+ * Single-pass exact parser for protocol turn metadata lines (`%% ap:turn=... %%`),
+ * skipping fenced code blocks so prose/code mentions can never spoof IDs and
+ * preventing substring collisions (e.g. `codex_line_1020` vs `codex_line_102`).
+ */
+function parseTurnMetaIndex(markdown: string): TurnMetaIndex {
+  const turnIds = new Set<string>();
+  const mids = new Set<string>();
+  const localReplyTos = new Set<string>();
+
+  const lines = markdown.split(/\r?\n/);
+  let fence: string | null = null;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (fence) {
+      if (trimmed.startsWith(fence) && !trimmed.slice(fence.length).trim()) {
+        fence = null;
+      }
+      continue;
+    }
+    const fm = /^(`{3,}|~{3,})/.exec(trimmed);
+    if (fm) {
+      fence = fm[1];
+      continue;
+    }
+    const mm = /^%%\s*ap:turn=([^\s|%]+)(.*?)%%\s*$/.exec(trimmed);
+    if (!mm) continue;
+    const tid = mm[1].trim();
+    if (tid) turnIds.add(tid);
+    const rest = mm[2];
+    if (rest) {
+      let isExternal = false;
+      let replyToVal: string | undefined;
+      for (const seg of rest.split("|")) {
+        const part = seg.trim();
+        if (part === "origin=external") {
+          isExternal = true;
+        } else if (part.startsWith("mid=")) {
+          const val = part.slice(4).trim();
+          if (val) mids.add(val);
+        } else if (part.startsWith("reply_to=")) {
+          const val = part.slice(9).trim();
+          if (val) replyToVal = val;
+        }
+      }
+      if (replyToVal && !isExternal) {
+        localReplyTos.add(replyToVal);
+      }
+    }
+  }
+  return { turnIds, mids, localReplyTos };
+}
+
 /**
  * Inserts external synced turns strictly BEFORE the bottom draft zone,
  * preserving any unfinished draft the user has typed at the bottom.
  *
- * Deduplication rule (P0-3):
- * 1. Exact external turn ID (`ap:turn=<id>`) ALWAYS deduplicates.
- * 2. Local echo suppression ONLY matches exact text against the most recent
- *    local `u_xxx`/`steer_xxx`/`a_xxx` turns (consumed at most once), so repeated
- *    short prompts/replies with brand-new external turn IDs are NEVER dropped!
+ * Deduplication rule (v0.9.0 4-layer identity + legacy fallback):
+ * 0. Canonical logical `Message-ID` (`mid=` / `localReplyTos`) deduplicates local/mirrored Obsidian
+ *    turns deterministically (including across sync page boundaries and edited mirrored replies).
+ *    External-origin multi-assistant sequences (`commentary` + `final_answer`) share `reply_to`
+ *    as a relationship and deduplicate individually by exact `ap:turn=<id>` so final answers are
+ *    never dropped. Incoming turns with an unseen canonical ID NEVER fall back to legacy text echo.
+ * 1. Exact protocol metadata `ap:turn=<id>` set lookup (immune to substring collisions like
+ *    `codex_line_1020` vs `codex_line_102`).
+ * 2. Legacy origin-scoped local echo suppression ONLY runs when canonical Message-ID is absent
+ *    (e.g. 1-on-1 zero-boilerplate `lean` turns or pre-v0.9.0 turns).
  */
 export function appendExternalTurns(
   markdown: string,
@@ -731,8 +825,10 @@ export function appendExternalTurns(
 
   const blocks: string[] = [];
   let lastTurnId = split.data.last_synced_turn;
+  const metaIndex = parseTurnMetaIndex(markdown);
   const localEchoPool = extractRecentLocalEchoCandidates(markdown);
   let lastUserWasExternalNew = false;
+  let lastUserMessageId: string | undefined;
 
   for (let i = 0; i < turns.length; i++) {
     const turn = turns[i];
@@ -743,9 +839,14 @@ export function appendExternalTurns(
     }
 
     const isRoomTurn = Boolean(turn.fromRoom || isRoomEnvelope(turn.text));
+    const turnMessageId =
+      turn.messageId ??
+      (turn.role === "user" ? extractEnvelopeMessageId(turn.text) : undefined);
+    const turnReplyToId =
+      turn.role === "assistant" ? turn.replyToMessageId : undefined;
 
-    // Suppress Room `[AP_SILENT]` opt-out pairs ONLY when the paired user turn originated from a Room
-    // (never filter normal non-Room chats where the user legitimately asked the model to output `NO_REPLY`).
+    // Suppress Room `[AP_SILENT]` opt-out pairs (both in-page and cross-page split pairs)
+    // ONLY when originated from a Room (never filter normal non-Room chats outputting `NO_REPLY`).
     if (
       turn.role === "user" &&
       isRoomTurn &&
@@ -755,31 +856,84 @@ export function appendExternalTurns(
     ) {
       lastTurnId = turns[i + 1].id;
       lastUserWasExternalNew = false;
+      lastUserMessageId = undefined;
       i++;
       continue;
     }
-
-    // 1. Exact external turn ID check (idempotent across rescans)
-    if (markdown.includes(`ap:turn=${turn.id}`)) {
+    if (turn.role === "user" && isRoomTurn && turn.silentRoomPair) {
       lastTurnId = turn.id;
-      if (turn.role === "user") lastUserWasExternalNew = false;
+      lastUserWasExternalNew = false;
+      lastUserMessageId = undefined;
+      continue;
+    }
+    if (turn.role === "assistant" && isRoomTurn && isSilentRoomReply(trimmed)) {
+      lastTurnId = turn.id;
+      lastUserWasExternalNew = false;
+      lastUserMessageId = undefined;
       continue;
     }
 
-    // 2. Origin-scoped, pair-aware local echo suppression:
-    //    - A Room-mirrored local turn (`origin=room`) can ONLY match an external turn with `fromRoom=true`,
-    //      so repeating the same user prompt independently in an external terminal is NEVER dropped.
-    //    - When a user turn is followed by an assistant turn, suppress the user turn as a local echo
-    //      ONLY if its paired assistant turn is ALSO already present (by exact ID or matching local echo).
-    if (turn.role === "user") {
+    // 0. Canonical logical `Message-ID` / local-mirror `reply_to` deduplication
+    if (turn.role === "user" && turnMessageId) {
+      if (metaIndex.mids.has(turnMessageId)) {
+        const next = i + 1 < turns.length ? turns[i + 1] : undefined;
+        if (
+          next &&
+          next.role === "assistant" &&
+          (metaIndex.localReplyTos.has(turnMessageId) ||
+            metaIndex.turnIds.has(next.id))
+        ) {
+          lastTurnId = next.id;
+          lastUserWasExternalNew = false;
+          lastUserMessageId = undefined;
+          i++;
+          continue;
+        }
+        lastTurnId = turn.id;
+        // User turn is already recorded, but its assistant reply is not yet present — allow next reply through
+        lastUserWasExternalNew = true;
+        lastUserMessageId = turnMessageId;
+        continue;
+      }
+    }
+    if (turn.role === "assistant" && turnReplyToId) {
+      if (metaIndex.localReplyTos.has(turnReplyToId)) {
+        lastTurnId = turn.id;
+        lastUserWasExternalNew = false;
+        lastUserMessageId = undefined;
+        continue;
+      }
+    }
+
+    // 1. Exact protocol metadata `ap:turn=<id>` lookup (idempotent across rescans, zero substring collision)
+    if (metaIndex.turnIds.has(turn.id)) {
+      lastTurnId = turn.id;
+      if (turn.role === "user") {
+        lastUserWasExternalNew = false;
+        lastUserMessageId = turnMessageId;
+      } else {
+        lastUserMessageId = undefined;
+      }
+      continue;
+    }
+
+    // 2. Legacy origin-scoped, pair-aware local echo suppression:
+    //    - STRICTLY skipped when the incoming turn carries a canonical `Message-ID` / `replyToMessageId`
+    //      that was NOT matched above (different canonical identities are guaranteed distinct messages!).
+    //    - Only allowed as fallback when canonical identity is absent on the incoming turn (e.g. 1-on-1 lean
+    //      mode or legacy pre-v0.9.0 external transcripts).
+    if (turn.role === "user" && !turnMessageId) {
       const userEchoIdx = localEchoPool.findIndex(
-        (c) => c.role === "user" && c.fromRoom === isRoomTurn && c.text === trimmed
+        (c) =>
+          c.role === "user" &&
+          c.fromRoom === isRoomTurn &&
+          c.text === trimmed
       );
       if (userEchoIdx !== -1) {
         const next = i + 1 < turns.length ? turns[i + 1] : undefined;
         if (next && next.role === "assistant") {
           const nextTrimmed = stripEnvelopePrefix(next.text);
-          const nextMatchedById = markdown.includes(`ap:turn=${next.id}`);
+          const nextMatchedById = metaIndex.turnIds.has(next.id);
           const nextEchoIdx = nextMatchedById
             ? -1
             : localEchoPool.findIndex(
@@ -800,6 +954,7 @@ export function appendExternalTurns(
             }
             lastTurnId = next.id;
             lastUserWasExternalNew = false;
+            lastUserMessageId = undefined;
             i++;
             continue;
           }
@@ -807,24 +962,39 @@ export function appendExternalTurns(
           localEchoPool.splice(userEchoIdx, 1);
           lastTurnId = turn.id;
           lastUserWasExternalNew = false;
+          lastUserMessageId = undefined;
           continue;
         }
       }
-    } else if (!lastUserWasExternalNew) {
+    } else if (
+      turn.role === "assistant" &&
+      !turnReplyToId &&
+      !lastUserWasExternalNew
+    ) {
       const echoIdx = localEchoPool.findIndex(
-        (c) => c.role === "assistant" && c.text === trimmed
+        (c) =>
+          c.role === "assistant" &&
+          c.fromRoom === isRoomTurn &&
+          c.text === trimmed
       );
       if (echoIdx !== -1) {
         localEchoPool.splice(echoIdx, 1);
         lastTurnId = turn.id;
+        lastUserMessageId = undefined;
         continue;
       }
     }
 
+    const effectiveReplyTo =
+      turn.role === "assistant" ? turnReplyToId ?? lastUserMessageId : undefined;
+
     if (turn.role === "user") {
       lastUserWasExternalNew = true;
+      lastUserMessageId = turnMessageId;
     } else {
       lastUserWasExternalNew = false;
+      // Preserve `lastUserMessageId` across consecutive external assistant messages
+      // (e.g. Codex commentary + final_answer) until the next user turn arrives.
     }
 
     const speaker = turn.role === "user" ? "@me" : `@${handle}`;
@@ -832,8 +1002,12 @@ export function appendExternalTurns(
     const heading = buildTurnHeading(seq, speaker, ts);
     const meta = `%% ap:turn=${turn.id} | from=${speaker}${
       turn.role === "assistant" ? ` | provider=${provider}` : ""
-    } | origin=external %%`;
+    } | origin=external${turnMessageId ? ` | mid=${turnMessageId}` : ""}${
+      effectiveReplyTo ? ` | reply_to=${effectiveReplyTo}` : ""
+    } %%`;
     blocks.push(`### ${heading}\n${meta}\n\n${trimmed}`);
+    metaIndex.turnIds.add(turn.id);
+    if (turnMessageId) metaIndex.mids.add(turnMessageId);
     lastTurnId = turn.id;
     if (turn.role === "assistant") seq += 1;
   }

@@ -21,6 +21,8 @@ export interface EnvelopeInput {
    * - `inline`: in-note `@Agent` mention or cross-agent delegation — includes source note + surrounding snippet.
    */
   mode?: EnvelopeMode;
+  /** Stable logical message ID embedded in Room/Inline envelopes for exact cross-sync deduplication. */
+  messageId?: string;
   /** Limits Peer Agents roster to these handles (used in Multi-Agent Rooms). */
   roomParticipants?: string[];
   /** Target Agent's own role/description (helps role clarity inside Multi-Agent Rooms). */
@@ -52,6 +54,16 @@ export function isSilentRoomReply(text: string): boolean {
   return SILENT_ROOM_REPLY_RE.test(clean);
 }
 
+function extractEnvelopeHeader(trimmed: string): string {
+  const cutCandidates = [
+    trimmed.indexOf("[Surrounding Note Context"),
+    trimmed.indexOf("[Referenced Obsidian Notes"),
+    trimmed.indexOf("[Message from "),
+  ].filter((i) => i !== -1);
+  if (cutCandidates.length === 0) return trimmed.slice(0, 1200);
+  return trimmed.slice(0, Math.min(...cutCandidates));
+}
+
 /**
  * Detects whether a raw prompt (before `stripEnvelopePrefix`) originated from an
  * Agent Post Multi-Agent Room envelope, so external sync adapters preserve Room origin
@@ -60,14 +72,29 @@ export function isSilentRoomReply(text: string): boolean {
 export function isRoomEnvelope(rawText: string): boolean {
   const trimmed = rawText.trim();
   if (!trimmed.startsWith("[Obsidian Agent Post]")) return false;
+  const header = extractEnvelopeHeader(trimmed);
   return (
-    /(?:^|\n)Channel:\s*Room(?:\s|$)/i.test(trimmed) ||
-    trimmed.includes("[Room Silence Option]") ||
-    trimmed.includes("Room Peers:") ||
-    trimmed.includes("Room Peers (") ||
-    trimmed.includes("Room Collaboration Rules:") ||
-    trimmed.includes("[Missed Room Conversation")
+    /(?:^|\n)Channel:\s*Room(?:\s|$)/i.test(header) ||
+    header.includes("[Room Silence Option]") ||
+    header.includes("Room Peers:") ||
+    header.includes("Room Peers (") ||
+    header.includes("Room Collaboration Rules:") ||
+    header.includes("[Missed Room Conversation")
   );
+}
+
+const ENVELOPE_MSG_ID_RE = /(?:^|\n)Message-ID:\s*([A-Za-z0-9_-]{4,64})(?:\s|$)/i;
+
+/**
+ * Extracts the logical Agent Post `Message-ID` from a raw envelope before `stripEnvelopePrefix`.
+ * Returns `undefined` for non-envelope or legacy pre-v0.9.0 messages.
+ */
+export function extractEnvelopeMessageId(rawText: string): string | undefined {
+  const trimmed = rawText.trim();
+  if (!trimmed.startsWith("[Obsidian Agent Post]")) return undefined;
+  const header = extractEnvelopeHeader(trimmed);
+  const m = ENVELOPE_MSG_ID_RE.exec(header);
+  return m?.[1];
 }
 
 /**
@@ -121,6 +148,7 @@ export function buildAgentEnvelope(input: EnvelopeInput): string {
     const metaLines = [
       `[Obsidian Agent Post]`,
       ...(mode === "room" ? [`Channel: Room`] : []),
+      ...(input.messageId ? [`Message-ID: ${input.messageId}`] : []),
       `Sender: ${input.senderHandle} | Recipient: @${input.targetHandle}${roleSuffix}`,
     ];
     if (mode === "room" && input.roomTriggerReason) {

@@ -1,6 +1,10 @@
 import { EditorState, StateEffect, StateField } from "@codemirror/state";
 import { ActiveRunState } from "../../engine/relay";
 import { ExternalActiveRun } from "../../engine/sync";
+import {
+  PendingActionDecision,
+  PendingActionRecord,
+} from "../../protocol/pendingAction";
 
 /** Refreshes ONLY the bottom Action Bar widget (run start/end/remote-owner changes). */
 export const refreshThreadWidgetEffect = StateEffect.define<void>();
@@ -27,6 +31,15 @@ export interface ThreadWidgetCallbacks {
   onCancelRun: (filePath: string) => void;
   onSwitchTarget: (filePath: string) => void;
   onManageRoomParticipants?: (filePath: string) => void;
+  onResolvePendingAction?: (
+    filePath: string,
+    actionId: string,
+    decision: PendingActionDecision
+  ) => void;
+  onInspectPendingAction?: (
+    filePath: string,
+    action: PendingActionRecord
+  ) => void;
 }
 
 /**

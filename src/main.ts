@@ -33,13 +33,16 @@ import {
   DeviceRuntimeHints,
   evaluateHostOwnership,
   loadLocalDeviceConfig,
+  loadLocalQueueState,
   loadLocalReceipts,
   saveLocalDeviceConfig,
+  saveLocalQueueState,
   saveLocalReceipts,
   toKnownHostRecord,
 } from "./registry/device";
 import { createMobileNoopAdapters } from "./adapters/noop";
 import { InboxService } from "./engine/inboxService";
+import { PersistedQueueState, QueueStore } from "./engine/queueStore";
 import { RelayEngine } from "./engine/relay";
 import { ExternalSyncEngine } from "./engine/sync";
 import { renderAgentHubBase } from "./protocol/bases";
@@ -56,6 +59,11 @@ import {
 } from "./protocol/formatter";
 import { splitFrontmatter, updateFrontmatter } from "./protocol/frontmatter";
 import { findDraftZone } from "./protocol/markdown";
+import {
+  findLatestPendingAction,
+  PendingActionDecision,
+  PendingActionRecord,
+} from "./protocol/pendingAction";
 import { ALL_PROVIDER_IDS, PROVIDER_CATALOG } from "./protocol/providers";
 import { RenameService } from "./services/renameService";
 import { AgentMentionSuggest } from "./ui/mentionSuggest";
@@ -93,6 +101,7 @@ export default class AgentPostPlugin extends Plugin {
   private vaultBridge!: ObsidianVaultBridge;
   private contacts!: ContactsRegistry;
   private receipts!: ReceiptStore;
+  private queueStore!: QueueStore;
   private adapters!: Record<ProviderId, AgentAdapter>;
   private disposeDesktopAdapters?: () => void;
   private inboxService!: InboxService;
@@ -172,6 +181,12 @@ export default class AgentPostPlugin extends Plugin {
     });
     await this.receipts.init();
 
+    this.queueStore = new QueueStore({
+      load: async () => loadLocalQueueState<PersistedQueueState>(vaultKey),
+      save: async (state) => saveLocalQueueState(vaultKey, state),
+    });
+    await this.queueStore.init();
+
     this.adapters = adapters;
     this.scrollController = new AgentDocScrollController(this.app);
     this.inboxService = new InboxService(
@@ -222,7 +237,10 @@ export default class AgentPostPlugin extends Plugin {
         },
       },
       () => this.deviceConfig,
-      this.inboxService
+      this.inboxService,
+      undefined,
+      undefined,
+      this.queueStore
     );
 
     this.syncEngine = new ExternalSyncEngine(
@@ -240,7 +258,8 @@ export default class AgentPostPlugin extends Plugin {
       this.contacts,
       (fp) => this.relay.getActiveRunAffectingFile(fp),
       (fp) => this.syncEngine.getExternalRunForFile(fp),
-      () => this.settings
+      () => this.settings,
+      (fp) => void this.openAndFocusPendingAction(fp)
     );
     this.propertiesDecorator = new AgentPropertiesDecorator(
       this.app,
@@ -277,6 +296,10 @@ export default class AgentPostPlugin extends Plugin {
         onSwitchTarget: (fp) => this.openSwitchTargetPicker(fp),
         onManageRoomParticipants: (fp) =>
           void this.openManageRoomParticipantsModal(fp),
+        onResolvePendingAction: (fp, actionId, decision) =>
+          void this.handleResolvePendingAction(fp, actionId, decision),
+        onInspectPendingAction: (fp, action) =>
+          void this.handleInspectPendingAction(fp, action),
       })
     );
 
@@ -460,7 +483,10 @@ export default class AgentPostPlugin extends Plugin {
       await this.renameService.syncAllStaleDraftGateHandles();
       if (!this.isMobileClient) {
         void this.backfillLocalLegacyThreadHosts();
-        void this.relay.processAllPendingFiles({ skipRebuild: true });
+        void (async () => {
+          await this.relay.recoverPersistedQueue();
+          await this.relay.processAllPendingFiles({ skipRebuild: true });
+        })();
         this.restartSyncTimer();
         this.startExternalRunPollTimer();
       }
@@ -1747,6 +1773,89 @@ export default class AgentPostPlugin extends Plugin {
     saveLocalDeviceConfig(this.deviceConfig);
     await this.registerLocalHostInVault();
     this.refreshActiveEditorWidgets();
+  }
+
+  private async openAndFocusPendingAction(filePath: string): Promise<void> {
+    const file = this.app.vault.getAbstractFileByPath(filePath);
+    if (!(file instanceof TFile)) return;
+    const leaf = this.app.workspace.getLeaf(false);
+    await leaf.openFile(file);
+    const content = await this.app.vault.read(file);
+    const pending = findLatestPendingAction(content);
+
+    window.setTimeout(() => {
+      const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+      if (!view || view.file?.path !== filePath) return;
+      if (pending) {
+        const targetLine = Math.max(0, pending.lineIndex - 2);
+        view.editor.scrollIntoView(
+          {
+            from: { line: targetLine, ch: 0 },
+            to: { line: pending.lineIndex, ch: 0 },
+          },
+          true
+        );
+      } else {
+        this.scrollController.scrollActiveAgentDocToBottom(filePath, false);
+      }
+      this.refreshActiveEditorWidgets();
+    }, 80);
+  }
+
+  private async handleResolvePendingAction(
+    filePath: string,
+    actionId: string,
+    decision: PendingActionDecision
+  ): Promise<void> {
+    const res = await this.relay.resolvePendingAction(
+      filePath,
+      actionId,
+      decision,
+      { runImmediately: false }
+    );
+    this.refreshActiveEditorWidgets();
+    this.fileExplorerBadges.scheduleRefresh();
+    this.refreshStatusBar();
+
+    if (!res.applied) {
+      new Notice(t("action.alreadyHandled"));
+      return;
+    }
+
+    const target = res.action?.target ?? "";
+    if (decision === "approve") {
+      new Notice(t("action.approvedNotice", { target }));
+    } else if (decision === "dismiss") {
+      new Notice(t("action.dismissedNotice"));
+    } else if (decision === "confirm_done") {
+      new Notice(t("action.confirmedDoneNotice"));
+    } else if (decision === "explicit_retry") {
+      new Notice(t("action.retriedNotice", { target }));
+    }
+
+    if (
+      (decision === "approve" || decision === "explicit_retry") &&
+      !this.isMobileClient &&
+      this.deviceConfig.role === "runner" &&
+      !this.settings.paused
+    ) {
+      void this.relay.processFile(filePath);
+    }
+  }
+
+  private async handleInspectPendingAction(
+    filePath: string,
+    action: PendingActionRecord
+  ): Promise<void> {
+    await this.openAndFocusPendingAction(filePath);
+    const job = action.jobId ? this.queueStore.getJob(action.jobId) : undefined;
+    const summary = t("action.detailsNotice", {
+      target: action.target,
+      job: action.jobId ?? "n/a",
+      chain: action.chainId ?? "n/a",
+    });
+    const extra = job?.error ? `\n${job.error}` : "";
+    new Notice(`${summary}${extra}`, 9000);
   }
 
   private async loadPluginData(): Promise<void> {

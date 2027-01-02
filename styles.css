@@ -772,3 +772,40 @@
   opacity: 0 !important;
   pointer-events: none !important;
 }
+
+/* Actionable waiting / needs_reconcile banner inside the bottom action bar */
+.ap-pending-action-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  margin-bottom: 8px;
+  border-radius: 8px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+}
+
+.ap-pending-action-waiting {
+  border-color: rgba(235, 169, 44, 0.55);
+  background: rgba(235, 169, 44, 0.1);
+}
+
+.ap-pending-action-reconcile {
+  border-color: rgba(224, 92, 92, 0.55);
+  background: rgba(224, 92, 92, 0.1);
+}
+
+.ap-pending-action-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-normal);
+  line-height: 1.4;
+}
+
+.ap-nav-badge-clickable {
+  cursor: pointer;
+}
+
+.ap-nav-badge-clickable:hover {
+  filter: brightness(1.12);
+}

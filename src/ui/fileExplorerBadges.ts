@@ -256,7 +256,8 @@ export class FileExplorerStatusDecorator {
     private contacts: ContactsRegistry,
     private getActiveRun: (filePath: string) => ActiveRunState | undefined,
     private getExternalRun: (filePath: string) => ExternalActiveRun | undefined,
-    private getSettings: () => AgentPostSettings
+    private getSettings: () => AgentPostSettings,
+    private onBadgeClick?: (filePath: string, status: ThreadStatus) => void
   ) {}
 
   scheduleRefresh(): void {
@@ -289,7 +290,7 @@ export class FileExplorerStatusDecorator {
 
         const spec = fileSpecs.get(path);
         if (spec) {
-          this.applyFileBadge(titleEl, spec);
+          this.applyFileBadge(titleEl, path, spec);
         } else if (path === settings.inboxPath) {
           this.applyInboxBadge(titleEl, totalAttention);
         } else if (titleEl.dataset.apRenderSig) {
@@ -590,7 +591,11 @@ export class FileExplorerStatusDecorator {
     };
   }
 
-  private applyFileBadge(titleEl: HTMLElement, spec: ThreadBadgeSpec): void {
+  private applyFileBadge(
+    titleEl: HTMLElement,
+    filePath: string,
+    spec: ThreadBadgeSpec
+  ): void {
     const hasIcon = Boolean(titleEl.querySelector(":scope > .ap-nav-status-icon"));
     const hasBadge = Boolean(titleEl.querySelector(":scope > .ap-nav-status-badge"));
     if (hasIcon && hasBadge && titleEl.dataset.apRenderSig === spec.renderSig) {
@@ -614,12 +619,24 @@ export class FileExplorerStatusDecorator {
       titleEl.prepend(iconEl);
     }
 
-    // 2. Right-side compact status / platform tag
-    titleEl.createSpan({
-      cls: `ap-nav-status-badge ap-nav-badge-${spec.badgeVariant}`,
+    // 2. Right-side compact status / platform tag (clickable for `waiting` / `error` to jump straight to pending action!)
+    const isActionableBadge =
+      Boolean(this.onBadgeClick) &&
+      (spec.effectiveStatus === "waiting" || spec.effectiveStatus === "error");
+    const badgeEl = titleEl.createSpan({
+      cls: `ap-nav-status-badge ap-nav-badge-${spec.badgeVariant}${
+        isActionableBadge ? " ap-nav-badge-clickable" : ""
+      }`,
       text: spec.badgeText,
       attr: { "aria-label": spec.tooltip },
     });
+    if (isActionableBadge) {
+      badgeEl.addEventListener("click", (evt) => {
+        evt.preventDefault();
+        evt.stopPropagation();
+        this.onBadgeClick?.(filePath, spec.effectiveStatus);
+      });
+    }
   }
 
   private applyInboxBadge(

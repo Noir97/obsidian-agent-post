@@ -1,5 +1,6 @@
 import * as fs from "fs";
 import { ExternalTurn, ImageAttachment } from "../../types";
+import { isSilentRoomReply } from "../../protocol/envelope";
 
 /** Hard ceiling for any single JSONL tail read (4 MB) so multi-GB CLI rollouts NEVER freeze or OOM Obsidian's renderer. */
 export const DEFAULT_MAX_JSONL_BYTES = 4 * 1024 * 1024;
@@ -128,8 +129,27 @@ export function readFileTailUtf8(
   }
 }
 
+function annotateSilentRoomPairs(turns: ExternalTurn[]): ExternalTurn[] {
+  return turns.map((cur, i) => {
+    const next = i + 1 < turns.length ? turns[i + 1] : undefined;
+    if (
+      cur.role === "user" &&
+      cur.fromRoom &&
+      next &&
+      next.role === "assistant" &&
+      isSilentRoomReply(next.text)
+    ) {
+      return { ...cur, silentRoomPair: true };
+    }
+    return cur;
+  });
+}
+
 /**
  * Unified incremental turn slicing across all CLI adapters:
+ * - Annotates complete Room `[AP_SILENT]` pairs BEFORE pagination so a `limit` boundary between
+ *   a Room broadcast prompt and its `[AP_SILENT]` reply never strands the prompt in the Thread,
+ *   while still advancing `last_synced_turn` cleanly across pages.
  * - Initial import (`!afterTurnId`): returns the latest `limit` turns.
  * - Incremental sync (`afterTurnId` set): returns strictly turns AFTER that cursor;
  *   if the cursor cannot be located in the log (e.g. rotated/invalidated), returns `[]`
@@ -141,17 +161,18 @@ export function sliceExternalTurns(
   limit: number,
   normalizeCursor?: (id: string) => string
 ): ExternalTurn[] {
+  const annotated = annotateSilentRoomPairs(allTurns);
   if (!afterTurnId) {
-    return allTurns.slice(-limit);
+    return annotated.slice(-limit);
   }
   const normalized = normalizeCursor ? normalizeCursor(afterTurnId) : afterTurnId;
-  const idx = allTurns.findIndex(
+  const idx = annotated.findIndex(
     (t) => t.id === afterTurnId || t.id === normalized
   );
   if (idx === -1) {
     return [];
   }
-  return allTurns.slice(idx + 1, idx + 1 + limit);
+  return annotated.slice(idx + 1, idx + 1 + limit);
 }
 
 /**

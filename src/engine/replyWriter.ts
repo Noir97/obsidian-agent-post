@@ -46,6 +46,8 @@ export interface ReplyCommitContext {
   hydratedPaths: string[];
   steers: SteerRecord[];
   committedTurnSeq?: number;
+  userMessageId?: string;
+  assistantMessageId?: string;
   defaultNextTarget: string;
   finalDocStatus: ThreadStatus;
   backfillHost: boolean;
@@ -76,6 +78,8 @@ export class ReplyWriter {
       hydratedPaths,
       steers,
       committedTurnSeq,
+      userMessageId,
+      assistantMessageId,
       finalDocStatus,
       backfillHost,
       envelopeHash,
@@ -102,6 +106,8 @@ export class ReplyWriter {
           hop: trigger.hop,
           turnId: result.turnId,
           syncCursor: result.syncCursor,
+          messageId: assistantMessageId,
+          replyToMessageId: userMessageId,
           envelopeHash,
           newThreadId: result.threadId,
           forkedFrom,
@@ -129,6 +135,9 @@ export class ReplyWriter {
         receiptKey: trigger.receiptKey,
         turnId: result.turnId,
         syncCursor: result.syncCursor,
+        userMessageId,
+        assistantMessageId,
+        replyToMessageId: userMessageId,
         envelopeHash,
         newThreadId: result.threadId,
         forkedFrom,
@@ -173,6 +182,8 @@ export class ReplyWriter {
       result,
       hydratedPaths,
       committedTurnSeq,
+      userMessageId,
+      assistantMessageId,
       defaultNextTarget,
       finalDocStatus,
       destSpec,
@@ -192,6 +203,8 @@ export class ReplyWriter {
         toolsUsed: result.toolsUsed,
         hop: trigger.hop,
         turnId: result.turnId,
+        messageId: assistantMessageId,
+        replyToMessageId: userMessageId,
         newStatus: finalDocStatus,
         nextDefaultTarget: defaultNextTarget,
       });
@@ -244,6 +257,9 @@ export class ReplyWriter {
           hop: trigger.hop,
           turnId: result.turnId,
           syncCursor: safeCursor,
+          userMessageId,
+          assistantMessageId,
+          replyToMessageId: userMessageId,
           origin: "room",
           newThreadId: result.threadId,
           forkedFrom,
@@ -364,6 +380,8 @@ export class ReplyWriter {
       result,
       hydratedPaths,
       steers,
+      userMessageId,
+      assistantMessageId,
       backfillHost,
       device,
       destSpec,
@@ -396,6 +414,9 @@ export class ReplyWriter {
         receiptKey: trigger.receiptKey,
         turnId: result.turnId,
         syncCursor: result.syncCursor,
+        userMessageId,
+        assistantMessageId,
+        replyToMessageId: userMessageId,
         newThreadId: result.threadId,
         forkedFrom,
         host: backfillHost ? device.hostName : undefined,

@@ -112,6 +112,18 @@ export interface ParsedTrigger {
   draftHeadingLine?: number; // for draft-gate
   receiptKey: string;
   relayBackToHandle?: string; // if checked inside a thread owned by another handle
+  /** Logical message identity shared across Room, mirrored Thread, and external sync. */
+  messageId?: string;
+  /** Collaboration chain identity propagated across multi-hop relays. */
+  chainId?: string;
+  /** Optional long-running Goal identifier (reserved for future Goal scheduler). */
+  goalId?: string;
+  /** Linked pending action ID when triggered by explicit human approval or explicit retry. */
+  actionId?: string;
+  /** Original `needs_reconcile` QueueStore jobId being explicitly retried (settled when retry succeeds). */
+  reconciledJobId?: string;
+  /** True when explicitly approved by the user to bypass global `autoRelayEnabled` / `maxHops` gates. */
+  bypassRelayGates?: boolean;
 }
 
 export interface WikilinkRef {
@@ -147,8 +159,20 @@ export interface ExternalTurn {
   text: string;
   timestamp?: string;
   toolsSummary?: string[];
-  /** True when the raw user prompt carried an Agent Post Multi-Agent Room envelope (preserved before stripping). */
+  /** True when the turn belongs to an Agent Post Multi-Agent Room exchange (preserved before stripping and propagated to its paired assistant reply). */
   fromRoom?: boolean;
+  /** Logical Agent Post `Message-ID` extracted from the raw user envelope before stripping, if present. */
+  messageId?: string;
+  /** Parent user turn's logical `Message-ID`, propagated onto assistant replies for cross-page sync deduplication. */
+  replyToMessageId?: string;
+  /** True when the adapter saw this Room user turn paired with an immediate `[AP_SILENT]` reply (prevents cross-page orphan leaks). */
+  silentRoomPair?: boolean;
+  /**
+   * Native completion semantics from the external CLI transcript:
+   * - `"final"`: adapter natively proved this assistant turn is a completed final answer.
+   * - `"intermediate"`: intermediate progress/commentary/tool-call step (never settle as final).
+   */
+  completionState?: "final" | "intermediate";
 }
 
 export interface RuntimeStatus {

@@ -24,7 +24,11 @@ import {
 } from "./shared/adapterUtils";
 import { runAcpTurn } from "./shared/acpRunner";
 import { WarmJsonRpcPool } from "./rpcPool";
-import { isRoomEnvelope, stripEnvelopePrefix } from "../protocol/envelope";
+import {
+  extractEnvelopeMessageId,
+  isRoomEnvelope,
+  stripEnvelopePrefix,
+} from "../protocol/envelope";
 import { formatTimestamp } from "../protocol/formatter";
 
 interface AgySummaryRow {
@@ -201,6 +205,8 @@ export class AgyAdapter implements AgentAdapter {
     const raw = readJsonlTailText(transcriptPath);
     const lines = raw.split(/\r?\n/);
     const allTurns: ExternalTurn[] = [];
+    let pendingUserMessageId: string | undefined;
+    let pendingUserFromRoom = false;
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i].trim();
@@ -230,22 +236,38 @@ export class AgyAdapter implements AgentAdapter {
             ? extractCleanUserRequest(obj.content)
             : "";
         if (!content) continue;
+        const fromRoom = isRoomEnvelope(content);
+        const msgId = extractEnvelopeMessageId(content);
+        pendingUserMessageId = msgId;
+        pendingUserFromRoom = fromRoom;
         allTurns.push({
           id: `agy_step_${stepIdx}`,
           role: "user",
           text: stripEnvelopePrefix(content),
           timestamp: createdAt,
-          ...(isRoomEnvelope(content) ? { fromRoom: true } : {}),
+          ...(fromRoom ? { fromRoom: true } : {}),
+          ...(msgId ? { messageId: msgId } : {}),
         });
       } else if (type === "PLANNER_RESPONSE") {
         const content =
           typeof obj.content === "string" ? obj.content.trim() : "";
         if (!content) continue;
+        const hasToolCalls =
+          Array.isArray(obj.tool_calls) && obj.tool_calls.length > 0;
+        const status = typeof obj.status === "string" ? obj.status.toUpperCase() : "";
+        const completionState = hasToolCalls
+          ? ("intermediate" as const)
+          : status === "DONE"
+            ? ("final" as const)
+            : undefined;
         allTurns.push({
           id: `agy_step_${stepIdx}`,
           role: "assistant",
           text: content,
           timestamp: createdAt,
+          ...(pendingUserFromRoom ? { fromRoom: true } : {}),
+          ...(pendingUserMessageId ? { replyToMessageId: pendingUserMessageId } : {}),
+          ...(completionState ? { completionState } : {}),
         });
       }
     }

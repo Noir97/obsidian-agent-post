@@ -18,7 +18,11 @@ import {
 import { WarmJsonRpcPool } from "./rpcPool";
 import { sliceExternalTurns } from "./shared/adapterUtils";
 import { listAcpSessions, runAcpTurn } from "./shared/acpRunner";
-import { isRoomEnvelope, stripEnvelopePrefix } from "../protocol/envelope";
+import {
+  extractEnvelopeMessageId,
+  isRoomEnvelope,
+  stripEnvelopePrefix,
+} from "../protocol/envelope";
 import { formatTimestamp } from "../protocol/formatter";
 
 /**
@@ -229,6 +233,8 @@ export function parseOpenCodeExportTurns(rawJson: string): ExternalTurn[] {
   const rec = parsed as Record<string, unknown>;
   const messages = Array.isArray(rec.messages) ? rec.messages : [];
   const turns: ExternalTurn[] = [];
+  let pendingUserMessageId: string | undefined;
+  let pendingUserFromRoom = false;
 
   for (let i = 0; i < messages.length; i++) {
     const m = messages[i];
@@ -272,13 +278,29 @@ export function parseOpenCodeExportTurns(rawJson: string): ExternalTurn[] {
         ? formatTimestamp(new Date(createdRaw < 1e12 ? createdRaw * 1000 : createdRaw))
         : undefined;
 
-    turns.push({
-      id: msgId.startsWith("opencode_") ? msgId : `opencode_${msgId}`,
-      role: role === "user" ? "user" : "assistant",
-      text: role === "user" ? stripEnvelopePrefix(combined) : combined,
-      timestamp: ts,
-      ...(role === "user" && isRoomEnvelope(combined) ? { fromRoom: true } : {}),
-    });
+    if (role === "user") {
+      const fromRoom = isRoomEnvelope(combined);
+      const envelopeMsgId = extractEnvelopeMessageId(combined);
+      pendingUserMessageId = envelopeMsgId;
+      pendingUserFromRoom = fromRoom;
+      turns.push({
+        id: msgId.startsWith("opencode_") ? msgId : `opencode_${msgId}`,
+        role: "user",
+        text: stripEnvelopePrefix(combined),
+        timestamp: ts,
+        ...(fromRoom ? { fromRoom: true } : {}),
+        ...(envelopeMsgId ? { messageId: envelopeMsgId } : {}),
+      });
+    } else {
+      turns.push({
+        id: msgId.startsWith("opencode_") ? msgId : `opencode_${msgId}`,
+        role: "assistant",
+        text: combined,
+        timestamp: ts,
+        ...(pendingUserFromRoom ? { fromRoom: true } : {}),
+        ...(pendingUserMessageId ? { replyToMessageId: pendingUserMessageId } : {}),
+      });
+    }
   }
 
   return turns;

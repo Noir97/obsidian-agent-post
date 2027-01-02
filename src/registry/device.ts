@@ -6,6 +6,7 @@ import {
 
 const DEVICE_CONFIG_KEY = "agent-post:device-config:v1";
 const RECEIPTS_KEY_PREFIX = "agent-post:receipts:v1:";
+const QUEUE_STATE_KEY_PREFIX = "agent-post:queue:v1:";
 
 export interface DeviceRuntimeHints {
   isMobile?: boolean;
@@ -237,6 +238,33 @@ export function saveLocalReceipts(
   } catch {
     // ignore
   }
+}
+
+export function loadLocalQueueState<T>(vaultKey: string): T | null {
+  if (typeof window === "undefined" || !window.localStorage) {
+    return null;
+  }
+  try {
+    const raw = window.localStorage.getItem(QUEUE_STATE_KEY_PREFIX + vaultKey);
+    if (raw) {
+      const parsed = JSON.parse(raw) as T;
+      if (parsed && typeof parsed === "object") return parsed;
+    }
+  } catch {
+    // ignore corrupted storage
+  }
+  return null;
+}
+
+export function saveLocalQueueState<T>(vaultKey: string, state: T): void {
+  if (typeof window === "undefined" || !window.localStorage) return;
+  // Intentionally do NOT swallow QuotaExceededError or write failures:
+  // QueueStore must fail closed and abort before invoking external Adapters if
+  // durable write-ahead persistence cannot be guaranteed.
+  window.localStorage.setItem(
+    QUEUE_STATE_KEY_PREFIX + vaultKey,
+    JSON.stringify(state)
+  );
 }
 
 export function toKnownHostRecord(
