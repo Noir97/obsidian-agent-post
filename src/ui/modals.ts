@@ -152,7 +152,7 @@ export class ExternalThreadPickerModal extends FuzzySuggestModal<ExternalThreadS
     private onChoose: (item: ExternalThreadSummary) => void
   ) {
     super(app);
-    this.setPlaceholder("搜索本机 Codex / Antigravity / Claude Code / WorkBuddy 会话并绑定为命名 Agent...");
+    this.setPlaceholder("搜索本机外部 Agent 会话并绑定为命名 Agent...");
   }
 
   getItems(): ExternalThreadSummary[] {
@@ -558,10 +558,13 @@ export class BatchImportThreadsModal extends Modal {
 
     const provSelect = controls.createEl("select", { cls: "dropdown" });
     provSelect.createEl("option", { value: "all", text: "全部平台" });
-    provSelect.createEl("option", { value: "codex", text: "仅 Codex" });
-    provSelect.createEl("option", { value: "agy", text: "仅 Antigravity" });
-    provSelect.createEl("option", { value: "claude", text: "仅 Claude Code" });
-    provSelect.createEl("option", { value: "workbuddy", text: "仅 WorkBuddy" });
+    for (const pid of ALL_PROVIDER_IDS) {
+      if (pid === "acp") continue;
+      provSelect.createEl("option", {
+        value: pid,
+        text: `仅 ${PROVIDER_CATALOG[pid].displayName}`,
+      });
+    }
     provSelect.addEventListener("change", () => {
       this.providerFilter = provSelect.value as "all" | ProviderId;
       this.renderList();

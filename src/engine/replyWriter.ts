@@ -197,17 +197,26 @@ export class ReplyWriter {
       return committed.updatedMarkdown;
     });
 
-    // Keep the named contact's own Thread ID updated if newly created
+    // Keep the named contact's own Thread ID / fork metadata updated if newly created or forked
+    const forkedFrom =
+      contact.appSource === "desktop-app" ? contact.threadId : result.forkedFrom;
     if (
       !contact.isBuiltin &&
       contact.filePath &&
       result.threadId &&
-      !contact.threadId &&
+      (result.threadId !== contact.threadId || Boolean(forkedFrom)) &&
       (await this.vault.exists(contact.filePath))
     ) {
       await this.vault.process(contact.filePath, (doc) =>
         updateFrontmatter(doc, {
           thread_id: result.threadId,
+          ...(forkedFrom
+            ? {
+                forked_from: forkedFrom,
+                app_source: contact.provider === "agy" ? "cli" : undefined,
+                last_synced_turn: result.syncCursor ?? undefined,
+              }
+            : {}),
           updated: formatTimestamp(),
         })
       );

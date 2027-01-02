@@ -427,7 +427,10 @@ export class CodexAdapter implements AgentAdapter {
         sendRpc({
           jsonrpc: "2.0",
           id: msg.id,
-          result: { permissions: {}, scope: "turn" },
+          result: {
+            permissions: request.permissionMode === "full" ? msg.params?.permissions ?? {} : {},
+            scope: "turn",
+          },
         });
       } else {
         sendRpc({

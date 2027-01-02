@@ -569,11 +569,16 @@ export class FileExplorerStatusDecorator {
       "";
     const localRun = this.getActiveRun(file.path);
     const extRun = localRun ? undefined : this.getExternalRun(file.path);
-    const activeRun =
-      localRun ??
-      (extRun
+    const activeRun = localRun
+      ? localRun.filePath !== file.path
+        ? {
+            stage: localRun.stage,
+            statusText: `[${localRun.filePath.split("/").pop()?.replace(/\.md$/i, "") ?? localRun.filePath}] ${localRun.statusText}`,
+          }
+        : localRun
+      : extRun
         ? { stage: extRun.stage, statusText: extRun.statusText }
-        : undefined);
+        : undefined;
 
     return {
       docType: rawType,

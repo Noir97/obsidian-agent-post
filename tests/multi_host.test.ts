@@ -22,6 +22,9 @@ const HOST_A: LocalDeviceConfig = {
   agyPath: "",
   claudePath: "",
   workbuddyPath: "",
+  opencodePath: "",
+  dshPath: "",
+  acpCommand: "",
 };
 
 const HOST_B: LocalDeviceConfig = {
@@ -32,6 +35,9 @@ const HOST_B: LocalDeviceConfig = {
   agyPath: "",
   claudePath: "",
   workbuddyPath: "",
+  opencodePath: "",
+  dshPath: "",
+  acpCommand: "",
 };
 
 const CLIENT_C: LocalDeviceConfig = {
@@ -42,6 +48,9 @@ const CLIENT_C: LocalDeviceConfig = {
   agyPath: "",
   claudePath: "",
   workbuddyPath: "",
+  opencodePath: "",
+  dshPath: "",
+  acpCommand: "",
 };
 
 class SimpleVault implements VaultBridge {

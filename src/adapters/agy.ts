@@ -7,15 +7,12 @@ import {
   ExternalRunInfo,
   ExternalThreadSummary,
   ExternalTurn,
-  ImageAttachment,
   RuntimeStatus,
   SendTurnRequest,
   SendTurnResult,
 } from "../types";
 import {
-  buildAugmentedPath,
   hydrateLoginShellPath,
-  needsWindowsShell,
   querySqliteJson,
   resolveExecutable,
   runQuickCommand,
@@ -25,7 +22,8 @@ import {
   readJsonlTailText,
   sliceExternalTurns,
 } from "./shared/adapterUtils";
-import { WarmJsonRpcPool, WarmRpcWorker } from "./rpcPool";
+import { runAcpTurn } from "./shared/acpRunner";
+import { WarmJsonRpcPool } from "./rpcPool";
 import { stripEnvelopePrefix } from "../protocol/envelope";
 import { formatTimestamp } from "../protocol/formatter";
 
@@ -35,15 +33,6 @@ interface AgySummaryRow {
   preview?: string;
   last_modified_time?: string;
   parent_conversation_id?: string;
-}
-
-interface JsonRpcMessage {
-  jsonrpc?: string;
-  id?: number | string;
-  method?: string;
-  params?: Record<string, unknown>;
-  result?: Record<string, unknown>;
-  error?: { code?: number; message?: string };
 }
 
 /**
@@ -150,10 +139,28 @@ export class AgyAdapter implements AgentAdapter {
     return rows
       .filter((r) => Boolean(r.conversation_id))
       .map((r) => {
-        const transcriptPath = path.join(
-          dataDir,
+        const cliBrainDir = path.join(
+          this.geminiDir(),
+          "antigravity-cli",
           "brain",
-          r.conversation_id,
+          r.conversation_id
+        );
+        const appBrainDir = path.join(
+          this.geminiDir(),
+          "antigravity",
+          "brain",
+          r.conversation_id
+        );
+        // Antigravity CLI's conversation_summaries.db also indexes Desktop App conversations.
+        // Detect actual ownership from the brain directory on disk so Desktop App threads
+        // are never mislabeled `cli` (which causes `belongs to another app` on ACP resume).
+        const resolvedAppSource: AgyAppSource = fs.existsSync(cliBrainDir)
+          ? "cli"
+          : fs.existsSync(appBrainDir)
+            ? "desktop-app"
+            : appSource;
+        const transcriptPath = path.join(
+          resolvedAppSource === "cli" ? cliBrainDir : appBrainDir,
           ".system_generated",
           "logs",
           "transcript.jsonl"
@@ -174,7 +181,7 @@ export class AgyAdapter implements AgentAdapter {
           title: title.replace(/\s+/g, " ").slice(0, 80),
           preview: preview.replace(/\s+/g, " ").slice(0, 140),
           updatedAt: updatedMs,
-          appSource,
+          appSource: resolvedAppSource,
           transcriptPath: fs.existsSync(transcriptPath)
             ? transcriptPath
             : undefined,
@@ -307,453 +314,26 @@ export class AgyAdapter implements AgentAdapter {
       throw new Error("未找到 agy CLI，请检查设置中的路径配置。");
     }
 
-    const startedAt = Date.now();
-    const args = this.buildAcpArgs(request);
-
-    request.onProgress?.({
-      stage: "starting",
-      message: request.threadId
-        ? "正在通过 ACP 续接 Antigravity 会话..."
-        : "正在通过 ACP 启动新 Antigravity 会话...",
+    return runAcpTurn({
+      pool: this.acpPool,
+      providerLabel: "Antigravity",
+      bin,
+      args: this.buildAcpArgs(request),
+      request,
+      resumeStrategy: "resume",
+      useMessageCursor: true,
+      normalizeTurnId: normalizeAgyTurnId,
+      shouldRetryReply: isTransientAgyExecutorError,
+      retryMessage: (attempt, delayMs) =>
+        `Antigravity 模型表冷启动中，${(delayMs / 1000).toFixed(1)}s 后重启常驻进程自动重试 (${attempt}/2)...`,
+      retryExhaustedError: (replyText) =>
+        `Antigravity 后端模型初始化暂未就绪（${replyText}），请稍后重试或检查 agy 登录与网络状态。`,
     });
-
-    const env = {
-      ...process.env,
-      PATH: buildAugmentedPath(),
-      LANG: process.env.LANG || "en_US.UTF-8",
-    };
-
-    const poolKey = `${bin}\0${request.cwd}\0${args.join("\0")}`;
-    let nextRpcId = Math.floor(Math.random() * 100_000) + 10;
-    let stderrBuf = "";
-    let activeSessionId = request.threadId ?? "";
-    let streamedReply = "";
-    let lastMessageId: string | undefined;
-    let finished = false;
-    let reusable = false;
-    let worker: WarmRpcWorker | null = null;
-    const toolsUsed: string[] = [];
-    const queuedSteers: Array<{ text: string; images?: ImageAttachment[] }> = [];
-
-    const pending = new Map<
-      number,
-      {
-        resolve: (res: Record<string, unknown>) => void;
-        reject: (err: Error) => void;
-        resetTimeout: () => void;
-      }
-    >();
-
-    const sendRpc = (msg: Record<string, unknown>): void => {
-      worker?.send(msg);
-    };
-
-    const callRpc = (
-      method: string,
-      params: Record<string, unknown>,
-      idleTimeoutMs = 300_000
-    ): Promise<Record<string, unknown>> => {
-      const id = nextRpcId++;
-      return new Promise((resolve, reject) => {
-        let timer: ReturnType<typeof setTimeout>;
-        const resetTimeout = () => {
-          clearTimeout(timer);
-          timer = setTimeout(() => {
-            pending.delete(id);
-            reject(
-              new Error(
-                `Antigravity ACP 方法 ${method} 长时间无响应（超过 ${Math.round(
-                  idleTimeoutMs / 1000
-                )}s 无新事件）`
-              )
-            );
-          }, idleTimeoutMs);
-        };
-        resetTimeout();
-
-        pending.set(id, {
-          resolve: (res) => {
-            clearTimeout(timer);
-            resolve(res);
-          },
-          reject: (err) => {
-            clearTimeout(timer);
-            reject(err);
-          },
-          resetTimeout,
-        });
-
-        sendRpc({ jsonrpc: "2.0", id, method, params });
-      });
-    };
-
-    const handlePermissionRequest = (msg: JsonRpcMessage): void => {
-      const options = Array.isArray(msg.params?.options)
-        ? (msg.params?.options as Array<{ optionId?: string; kind?: string }>)
-        : [];
-      const chosen =
-        options.find((o) => o.kind === "allow_always" || o.kind === "allow_once") ??
-        options[0];
-
-      sendRpc({
-        jsonrpc: "2.0",
-        id: msg.id,
-        result: {
-          outcome: chosen?.optionId
-            ? { outcome: "selected", optionId: chosen.optionId }
-            : { outcome: "cancelled" },
-        },
-      });
-    };
-
-    const handleMessage = (line: string): void => {
-      let msg: JsonRpcMessage;
-      try {
-        msg = JSON.parse(line) as JsonRpcMessage;
-      } catch {
-        return;
-      }
-
-      // Response to one of our outgoing JSON-RPC requests
-      if (typeof msg.id === "number" && !msg.method && pending.has(msg.id)) {
-        const entry = pending.get(msg.id)!;
-        pending.delete(msg.id);
-        if (msg.error) {
-          entry.reject(
-            new Error(msg.error.message || `ACP error (${msg.error.code})`)
-          );
-        } else {
-          entry.resolve(msg.result ?? {});
-        }
-        return;
-      }
-
-      // Server -> Client request (e.g. session/request_permission)
-      if (msg.id !== undefined && msg.method) {
-        if (msg.method === "session/request_permission") {
-          handlePermissionRequest(msg);
-        } else {
-          sendRpc({
-            jsonrpc: "2.0",
-            id: msg.id,
-            error: { code: -32601, message: `Unsupported client method: ${msg.method}` },
-          });
-        }
-        return;
-      }
-
-      // Any incoming JSON-RPC frame means the agent is alive; reset idle timers
-      for (const entry of pending.values()) {
-        entry.resetTimeout();
-      }
-
-      // Streaming session/update notification
-      if (msg.method === "session/update") {
-        const update = msg.params?.update as Record<string, unknown> | undefined;
-        if (!update) return;
-        const kind = String(update.sessionUpdate ?? "");
-
-        if (kind === "agent_message_chunk") {
-          const content = update.content as Record<string, unknown> | undefined;
-          if (content && content.type === "text" && typeof content.text === "string") {
-            streamedReply += content.text;
-            if (typeof update.messageId === "string") {
-              lastMessageId = update.messageId;
-            }
-            request.onProgress?.({
-              stage: "streaming",
-              message: `Antigravity 正在回复（已生成 ${streamedReply.length} 字）...`,
-              deltaText: content.text,
-            });
-          }
-        } else if (kind === "agent_thought_chunk") {
-          request.onProgress?.({
-            stage: "thinking",
-            message:
-              toolsUsed.length > 0
-                ? `Antigravity 思考中（已完成 ${toolsUsed.length} 次工具调用）...`
-                : "Antigravity 思考中...",
-          });
-        } else if (kind === "tool_call" || kind === "tool_call_update") {
-          const rawTitle = String(update.title ?? update.kind ?? "tool")
-            .replace(/\s+/g, " ")
-            .trim();
-          const shortTitle =
-            rawTitle.length > 56 ? rawTitle.slice(0, 56) + "…" : rawTitle;
-          if (kind === "tool_call") {
-            toolsUsed.push(shortTitle);
-          }
-          request.onProgress?.({
-            stage: "tool",
-            message: `第 ${Math.max(1, toolsUsed.length)} 步 · ${shortTitle}`,
-            toolName: shortTitle,
-          });
-        }
-      }
-    };
-
-    const failAllPending = (err: Error): void => {
-      for (const entry of pending.values()) {
-        entry.reject(err);
-      }
-      pending.clear();
-    };
-
-    const attachTurnHandlers = (w: WarmRpcWorker) => {
-      w.setHandlers({
-        onMessage: handleMessage,
-        onStderr: (chunk) => {
-          stderrBuf += chunk;
-        },
-        onError: (err) => failAllPending(err),
-        onClose: (code) => {
-          if (pending.size > 0) {
-            failAllPending(
-              new Error(stderrBuf.trim() || `agy acp 进程意外退出 (${code})`)
-            );
-          }
-        },
-      });
-    };
-
-    const onAbort = () => {
-      reusable = false;
-      if (activeSessionId) {
-        sendRpc({
-          jsonrpc: "2.0",
-          method: "session/cancel",
-          params: { sessionId: activeSessionId },
-        });
-      }
-      failAllPending(new Error("已手动取消执行"));
-      if (worker) {
-        this.acpPool.discard(worker);
-        worker = null;
-      }
-    };
-
-    if (request.signal) {
-      if (request.signal.aborted) {
-        throw new Error("已手动取消执行");
-      }
-      request.signal.addEventListener("abort", onAbort, { once: true });
-    }
-
-    const openSessionOnWorker = async (
-      sessionToResume: string
-    ): Promise<{ worker: WarmRpcWorker; reused: boolean }> => {
-      const acquired = await this.acpPool.acquire({
-        poolKey,
-        command: bin,
-        args,
-        cwd: request.cwd,
-        env,
-        shell: needsWindowsShell(bin),
-        initialize: async (freshWorker) => {
-          worker = freshWorker;
-          attachTurnHandlers(freshWorker);
-          await callRpc(
-            "initialize",
-            {
-              protocolVersion: 1,
-              clientCapabilities: {},
-            },
-            20_000
-          );
-        },
-      });
-      worker = acquired.worker;
-      attachTurnHandlers(worker);
-
-      if (sessionToResume) {
-        const resumed = await callRpc(
-          "session/resume",
-          {
-            sessionId: sessionToResume,
-            cwd: request.cwd,
-            mcpServers: [],
-          },
-          30_000
-        );
-        activeSessionId =
-          typeof resumed.sessionId === "string" && resumed.sessionId
-            ? resumed.sessionId
-            : sessionToResume;
-      } else {
-        const created = await callRpc(
-          "session/new",
-          {
-            cwd: request.cwd,
-            mcpServers: [],
-          },
-          30_000
-        );
-        if (typeof created.sessionId !== "string" || !created.sessionId) {
-          throw new Error("Antigravity ACP 未返回 sessionId");
-        }
-        activeSessionId = created.sessionId;
-      }
-
-      if (request.model) {
-        try {
-          await callRpc(
-            "session/set_model",
-            {
-              sessionId: activeSessionId,
-              modelId: request.model,
-            },
-            10_000
-          );
-        } catch {
-          // Non-fatal: continue with default model if requested model is unavailable
-        }
-      }
-      return { worker: acquired.worker, reused: acquired.reused };
-    };
-
-    try {
-      const opened = await openSessionOnWorker(request.threadId ?? "");
-      worker = opened.worker;
-
-      request.onProgress?.({
-        stage: "thinking",
-        message: opened.reused
-          ? "Antigravity 思考中（复用常驻会话）..."
-          : "Antigravity 思考中...",
-      });
-
-      // Register cancel-and-resend steering controller on the live ACP session
-      request.onSteerReady?.({
-        mode: "cancel-and-resend",
-        steer: async (steerText, steerImages) => {
-          if (!activeSessionId || finished || request.signal?.aborted) {
-            return { mode: "cancel-and-resend", accepted: false };
-          }
-          queuedSteers.push({ text: steerText, images: steerImages });
-          request.onProgress?.({
-            stage: "thinking",
-            message: "Antigravity 正在中止当前步骤并转向新指令...",
-          });
-          sendRpc({
-            jsonrpc: "2.0",
-            method: "session/cancel",
-            params: { sessionId: activeSessionId },
-          });
-          return { mode: "cancel-and-resend", accepted: true };
-        },
-      });
-
-      let currentPromptText = request.prompt;
-      let currentImages = request.images;
-      let executorRetryCount = 0;
-
-      while (true) {
-        streamedReply = "";
-        let promptResult: Record<string, unknown> | undefined;
-        try {
-          promptResult = await callRpc(
-            "session/prompt",
-            {
-              sessionId: activeSessionId,
-              prompt: buildAgyPromptItems(currentPromptText, currentImages),
-            },
-            300_000
-          );
-        } catch (err) {
-          if (queuedSteers.length > 0 && !request.signal?.aborted) {
-            // Expected cancellation triggered by mid-turn steering; proceed to resend below
-          } else {
-            throw err;
-          }
-        }
-
-        if (queuedSteers.length > 0 && !request.signal?.aborted) {
-          const batch = queuedSteers.splice(0, queuedSteers.length);
-          currentPromptText = batch
-            .map((s) => `[Mid-turn Steering from @me]\n${s.text}`)
-            .join("\n\n");
-          currentImages = batch.flatMap((s) => s.images ?? []);
-          request.onProgress?.({
-            stage: "thinking",
-            message: "Antigravity 已收到转向指令，正在继续...",
-          });
-          continue;
-        }
-
-        const replyText = streamedReply.trim();
-
-        // Guard against Antigravity cold-start model-catalog race (`unknown model key MODEL_PLACEHOLDER_...`)
-        // which ACP surfaces as a normal text chunk instead of an RPC error.
-        // Discard the cold worker and re-open the session on a fresh ACP process so
-        // the backend reloads its model catalog cleanly.
-        if (isTransientAgyExecutorError(replyText)) {
-          if (executorRetryCount < 2 && !request.signal?.aborted) {
-            executorRetryCount++;
-            const delayMs = executorRetryCount === 1 ? 1800 : 3000;
-            request.onProgress?.({
-              stage: "starting",
-              message: `Antigravity 模型表冷启动中，${(delayMs / 1000).toFixed(1)}s 后重启常驻进程自动重试 (${executorRetryCount}/2)...`,
-            });
-            if (worker) {
-              this.acpPool.discard(worker);
-              worker = null;
-            }
-            await new Promise((r) => setTimeout(r, delayMs));
-            if (request.signal?.aborted) {
-              throw new Error("已手动取消执行");
-            }
-            const reopened = await openSessionOnWorker(activeSessionId);
-            worker = reopened.worker;
-            continue;
-          }
-          throw new Error(
-            `Antigravity 后端模型初始化暂未就绪（${replyText}），请稍后重试或检查 agy 登录与网络状态。`
-          );
-        }
-
-        if (!replyText) {
-          const stopReason = String(promptResult?.stopReason ?? "unknown");
-          throw new Error(
-            `Antigravity ACP 未返回有效回复文本（${stderrBuf.trim() || `stopReason=${stopReason}`}）。`
-          );
-        }
-
-        reusable = true;
-        request.onProgress?.({
-          stage: "done",
-          message: "Antigravity 已完成回复",
-        });
-
-        const normalizedTurnId = lastMessageId
-          ? normalizeAgyTurnId(lastMessageId)
-          : undefined;
-        return {
-          threadId: activeSessionId,
-          replyText,
-          turnId: normalizedTurnId,
-          syncCursor: normalizedTurnId,
-          durationMs: Date.now() - startedAt,
-          toolsUsed,
-        };
-      }
-    } finally {
-      finished = true;
-      if (request.signal) {
-        request.signal.removeEventListener("abort", onAbort);
-      }
-      if (worker) {
-        if (reusable && worker.alive && !request.signal?.aborted) {
-          this.acpPool.release(worker);
-        } else {
-          this.acpPool.discard(worker);
-        }
-        worker = null;
-      }
-    }
   }
 
   private buildAcpArgs(request: SendTurnRequest): string[] {
-    const args = ["acp", "--stdio", "--dangerously-skip-permissions"];
+    const args = ["acp", "--stdio"];
+    if (request.permissionMode === "full") args.push("--dangerously-skip-permissions");
     if (request.vaultPath) {
       args.push("--add-dir", request.vaultPath);
     }
@@ -775,31 +355,6 @@ export class AgyAdapter implements AgentAdapter {
     }
     return null;
   }
-}
-
-function buildAgyPromptItems(
-  text: string,
-  images?: ImageAttachment[]
-): Array<Record<string, unknown>> {
-  const promptItems: Array<Record<string, unknown>> = [{ type: "text", text }];
-  for (const img of images ?? []) {
-    try {
-      if (fs.existsSync(img.absPath)) {
-        const st = fs.statSync(img.absPath);
-        if (st.size <= 15 * 1024 * 1024) {
-          const data = fs.readFileSync(img.absPath).toString("base64");
-          promptItems.push({
-            type: "image",
-            mimeType: img.mimeType,
-            data,
-          });
-        }
-      }
-    } catch {
-      // Skip unreadable image gracefully
-    }
-  }
-  return promptItems;
 }
 
 function extractCleanUserRequest(raw: string): string {

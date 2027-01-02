@@ -95,6 +95,9 @@ export function createDefaultLocalDeviceConfig(
     agyPath?: string;
     claudePath?: string;
     workbuddyPath?: string;
+    opencodePath?: string;
+    dshPath?: string;
+    acpCommand?: string;
   },
   hints?: DeviceRuntimeHints
 ): LocalDeviceConfig {
@@ -106,6 +109,9 @@ export function createDefaultLocalDeviceConfig(
     agyPath: legacyOverrides?.agyPath ?? "",
     claudePath: legacyOverrides?.claudePath ?? "",
     workbuddyPath: legacyOverrides?.workbuddyPath ?? "",
+    opencodePath: legacyOverrides?.opencodePath ?? "",
+    dshPath: legacyOverrides?.dshPath ?? "",
+    acpCommand: legacyOverrides?.acpCommand ?? "",
   };
 }
 
@@ -119,6 +125,9 @@ export function loadLocalDeviceConfig(
     agyPath?: string;
     claudePath?: string;
     workbuddyPath?: string;
+    opencodePath?: string;
+    dshPath?: string;
+    acpCommand?: string;
   },
   hints?: DeviceRuntimeHints
 ): LocalDeviceConfig {
@@ -164,6 +173,18 @@ export function loadLocalDeviceConfig(
         typeof parsed.workbuddyPath === "string"
           ? parsed.workbuddyPath
           : legacyOverrides?.workbuddyPath ?? "",
+      opencodePath:
+        typeof parsed.opencodePath === "string"
+          ? parsed.opencodePath
+          : legacyOverrides?.opencodePath ?? "",
+      dshPath:
+        typeof parsed.dshPath === "string"
+          ? parsed.dshPath
+          : legacyOverrides?.dshPath ?? "",
+      acpCommand:
+        typeof parsed.acpCommand === "string"
+          ? parsed.acpCommand
+          : legacyOverrides?.acpCommand ?? "",
     };
     // Never overwrite Desktop `localStorage` role when Obsidian runs in Mobile / `dev:mobile` mode.
     if (!hints?.isMobile) {

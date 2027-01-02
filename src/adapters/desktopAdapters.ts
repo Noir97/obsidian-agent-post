@@ -4,6 +4,9 @@ import { CodexAdapter } from "./codex";
 import { AgyAdapter } from "./agy";
 import { ClaudeAdapter } from "./claude";
 import { WorkBuddyAdapter } from "./workbuddy";
+import { OpenCodeAdapter } from "./opencode";
+import { DshAdapter } from "./dsh";
+import { CustomAcpAdapter } from "./acp";
 
 export interface DesktopAdaptersBundle {
   adapters: Record<ProviderId, AgentAdapter>;
@@ -39,11 +42,17 @@ export function createDesktopAdapters(
   const agy = new AgyAdapter(() => getDeviceConfig().agyPath);
   const claude = new ClaudeAdapter(() => getDeviceConfig().claudePath);
   const workbuddy = new WorkBuddyAdapter(() => getDeviceConfig().workbuddyPath);
+  const opencode = new OpenCodeAdapter(() => getDeviceConfig().opencodePath);
+  const dsh = new DshAdapter(() => getDeviceConfig().dshPath);
+  const acp = new CustomAcpAdapter(() => getDeviceConfig().acpCommand);
 
   return {
-    adapters: { codex, agy, claude, workbuddy },
+    adapters: { codex, agy, claude, workbuddy, opencode, dsh, acp },
     dispose: () => {
       agy.dispose();
+      opencode.dispose();
+      dsh.dispose();
+      acp.dispose();
     },
   };
 }

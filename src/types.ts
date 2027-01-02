@@ -1,4 +1,11 @@
-export type ProviderId = "codex" | "agy" | "claude" | "workbuddy";
+export type ProviderId =
+  | "codex"
+  | "agy"
+  | "claude"
+  | "workbuddy"
+  | "opencode"
+  | "dsh"
+  | "acp";
 
 export type ThreadStatus =
   | "draft"
@@ -34,6 +41,9 @@ export interface LocalDeviceConfig {
   agyPath: string;
   claudePath: string;
   workbuddyPath: string;
+  opencodePath: string;
+  dshPath: string;
+  acpCommand: string;
 }
 
 export interface AgentDocFrontmatter {
@@ -220,6 +230,7 @@ export interface ExternalRunInfo {
 
 export interface AgentAdapter {
   readonly id: ProviderId;
+  readonly supportsHistory?: boolean;
   detectRuntime(): Promise<RuntimeStatus>;
   listExternalThreads(limit?: number): Promise<ExternalThreadSummary[]>;
   fetchExternalTurns(
@@ -254,11 +265,18 @@ export interface AgentPostSettings {
   agyPath: string;
   claudePath: string;
   workbuddyPath: string;
+  opencodePath: string;
+  dshPath: string;
+  acpCommand: string;
   codexModel: string;
   agyModel: string;
   claudeModel: string;
   workbuddyModel: string;
+  opencodeModel: string;
+  dshModel: string;
+  acpModel: string;
   defaultProvider: ProviderId;
+  permissionMode: ToolPermissionMode;
   defaultThreadPermission: ToolPermissionMode;
   inlineMentionPermission: ToolPermissionMode;
   autoHydrateWikilinks: boolean;
@@ -288,11 +306,18 @@ export const DEFAULT_SETTINGS: AgentPostSettings = {
   agyPath: "",
   claudePath: "",
   workbuddyPath: "",
+  opencodePath: "",
+  dshPath: "",
+  acpCommand: "",
   codexModel: "",
   agyModel: "",
   claudeModel: "",
   workbuddyModel: "",
+  opencodeModel: "",
+  dshModel: "",
+  acpModel: "",
   defaultProvider: "codex",
+  permissionMode: "full",
   defaultThreadPermission: "full",
   inlineMentionPermission: "full",
   autoHydrateWikilinks: true,

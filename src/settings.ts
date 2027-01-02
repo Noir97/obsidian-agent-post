@@ -393,6 +393,90 @@ export class AgentPostSettingTab extends PluginSettingTab {
           })
       );
 
+    if (!isMobile) {
+      new Setting(containerEl)
+        .setName(t("settings.opencodePathName"))
+        .setDesc(t("settings.opencodePathDesc"))
+        .addText((input) =>
+          input
+            .setPlaceholder(cliPlaceholder)
+            .setValue(this.plugin.deviceConfig.opencodePath)
+            .onChange(async (val) => {
+              this.plugin.deviceConfig.opencodePath = val.trim();
+              await this.plugin.saveDeviceConfig();
+            })
+        );
+    }
+
+    new Setting(containerEl)
+      .setName(t("settings.opencodeModelName"))
+      .setDesc(t("settings.opencodeModelDesc"))
+      .addText((input) =>
+        input
+          .setPlaceholder(modelPlaceholder)
+          .setValue(this.plugin.settings.opencodeModel)
+          .onChange(async (val) => {
+            this.plugin.settings.opencodeModel = val.trim();
+            await this.plugin.saveSettings();
+          })
+      );
+
+    if (!isMobile) {
+      new Setting(containerEl)
+        .setName(t("settings.dshPathName"))
+        .setDesc(t("settings.dshPathDesc"))
+        .addText((input) =>
+          input
+            .setPlaceholder(cliPlaceholder)
+            .setValue(this.plugin.deviceConfig.dshPath)
+            .onChange(async (val) => {
+              this.plugin.deviceConfig.dshPath = val.trim();
+              await this.plugin.saveDeviceConfig();
+            })
+        );
+    }
+
+    new Setting(containerEl)
+      .setName(t("settings.dshModelName"))
+      .setDesc(t("settings.dshModelDesc"))
+      .addText((input) =>
+        input
+          .setPlaceholder(modelPlaceholder)
+          .setValue(this.plugin.settings.dshModel)
+          .onChange(async (val) => {
+            this.plugin.settings.dshModel = val.trim();
+            await this.plugin.saveSettings();
+          })
+      );
+
+    if (!isMobile) {
+      new Setting(containerEl)
+        .setName(t("settings.acpCommandName"))
+        .setDesc(t("settings.acpCommandDesc"))
+        .addText((input) =>
+          input
+            .setPlaceholder(t("settings.acpCommandPlaceholder"))
+            .setValue(this.plugin.deviceConfig.acpCommand)
+            .onChange(async (val) => {
+              this.plugin.deviceConfig.acpCommand = val.trim();
+              await this.plugin.saveDeviceConfig();
+            })
+        );
+    }
+
+    new Setting(containerEl)
+      .setName(t("settings.acpModelName"))
+      .setDesc(t("settings.acpModelDesc"))
+      .addText((input) =>
+        input
+          .setPlaceholder(modelPlaceholder)
+          .setValue(this.plugin.settings.acpModel)
+          .onChange(async (val) => {
+            this.plugin.settings.acpModel = val.trim();
+            await this.plugin.saveSettings();
+          })
+      );
+
     new Setting(containerEl).setName(t("settings.sectionSync")).setHeading();
 
     new Setting(containerEl)

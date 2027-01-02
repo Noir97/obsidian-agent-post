@@ -56,7 +56,7 @@ import {
 } from "./protocol/formatter";
 import { splitFrontmatter, updateFrontmatter } from "./protocol/frontmatter";
 import { findDraftZone } from "./protocol/markdown";
-import { ALL_PROVIDER_IDS } from "./protocol/providers";
+import { ALL_PROVIDER_IDS, PROVIDER_CATALOG } from "./protocol/providers";
 import { RenameService } from "./services/renameService";
 import { AgentMentionSuggest } from "./ui/mentionSuggest";
 import {
@@ -150,6 +150,7 @@ export default class AgentPostPlugin extends Plugin {
         agyPath: this.settings.agyPath,
         claudePath: this.settings.claudePath,
         workbuddyPath: this.settings.workbuddyPath,
+        // New executable paths and arbitrary ACP commands must only come from device storage.
       },
       this.deviceHints
     );
@@ -237,7 +238,7 @@ export default class AgentPostPlugin extends Plugin {
     this.fileExplorerBadges = new FileExplorerStatusDecorator(
       this.app,
       this.contacts,
-      (fp) => this.relay.getActiveRunForFile(fp),
+      (fp) => this.relay.getActiveRunAffectingFile(fp),
       (fp) => this.syncEngine.getExternalRunForFile(fp),
       () => this.settings
     );
@@ -257,7 +258,7 @@ export default class AgentPostPlugin extends Plugin {
       createThreadActionBarExtension({
         getActiveFilePath: () => this.app.workspace.getActiveFile()?.path ?? null,
         editorInfoField,
-        getActiveRun: (fp) => this.relay.getActiveRunForFile(fp),
+        getActiveRun: (fp) => this.relay.getActiveRunAffectingFile(fp),
         getExternalRun: (fp) => this.syncEngine.getExternalRunForFile(fp),
         getRemoteOwnerLabel: (fp) => this.getRemoteOwnerLabelForFile(fp),
         getRemoteRunningOwner: (fp) => this.getRemoteRunningOwnerForFile(fp),
@@ -717,16 +718,13 @@ export default class AgentPostPlugin extends Plugin {
     if (merged.length === 0) return;
 
     const existingThreadMap = new Map<string, string>();
-    const existingHandles = new Set<string>([
-      "codex",
-      "agy",
-      "antigravity",
-      "claude",
-      "cc",
-      "workbuddy",
-      "wb",
-      "codebuddy",
-    ]);
+    const existingHandles = new Set<string>();
+    for (const pid of ALL_PROVIDER_IDS) {
+      existingHandles.add(pid.toLowerCase());
+      for (const alias of PROVIDER_CATALOG[pid].builtinAliases) {
+        existingHandles.add(alias.toLowerCase());
+      }
+    }
     for (const c of this.contacts.listAll(false)) {
       if (c.threadId) {
         existingThreadMap.set(`${c.provider}:${c.threadId}`, c.handle);
@@ -748,7 +746,7 @@ export default class AgentPostPlugin extends Plugin {
 
   private async fetchMergedExternalThreads(limit = 300, silent = false) {
     if (!silent) {
-      new Notice("正在读取本机 Codex / Antigravity / Claude Code / WorkBuddy 外部会话...");
+      new Notice("正在读取本机外部 Agent 会话...");
     }
     const perProvider = await Promise.all(
       ALL_PROVIDER_IDS.map((pid) =>
@@ -760,7 +758,7 @@ export default class AgentPostPlugin extends Plugin {
       .sort((a, b) => b.updatedAt - a.updatedAt);
     if (!silent && merged.length === 0) {
       new Notice(
-        "未检测到本机外部会话，请先在设置中检查 Codex / AGY / Claude / WorkBuddy 路径。"
+        "未检测到本机外部会话，请先在设置中检查 Agent CLI 路径配置。"
       );
     }
     return merged;
@@ -875,14 +873,14 @@ export default class AgentPostPlugin extends Plugin {
         if (!contact) return false;
         if (!checking) {
           this.runUiAsync(async () => {
-            if (this.relay.getActiveRunForFile(file.path)) {
+            if (this.relay.getActiveRunAffectingFile(file.path)) {
               new Notice("当前会话正在运行中，请先等待完成或停止后再换绑。");
               return;
             }
             const merged = await this.fetchMergedExternalThreads(80, true);
             new ExternalThreadPickerModal(this.app, merged, (chosen) => {
               this.runUiAsync(async () => {
-                if (this.relay.getActiveRunForFile(file.path)) {
+                if (this.relay.getActiveRunAffectingFile(file.path)) {
                   new Notice("当前会话正在运行中，请先停止后再换绑。");
                   return;
                 }
@@ -1042,7 +1040,7 @@ export default class AgentPostPlugin extends Plugin {
       callback: () => {
         const view = this.app.workspace.getActiveViewOfType(MarkdownView);
         const file = view?.file;
-        if (!view || !file || !this.relay.getActiveRunForFile(file.path)) {
+        if (!view || !file || !this.relay.getActiveRunAffectingFile(file.path)) {
           new Notice(t("notice.noActiveRun"));
           return;
         }
@@ -1174,7 +1172,7 @@ export default class AgentPostPlugin extends Plugin {
     }
     if (!draft.draftText) {
       const isRunning =
-        Boolean(this.relay.getActiveRunForFile(filePath)) ||
+        Boolean(this.relay.getActiveRunAffectingFile(filePath)) ||
         Boolean(this.getRemoteRunningOwnerForFile(filePath));
       new Notice(
         isRunning ? t("notice.emptySteerDraft") : t("notice.emptyDraft")
@@ -1720,7 +1718,13 @@ export default class AgentPostPlugin extends Plugin {
 
   private async loadPluginData(): Promise<void> {
     const raw = (await this.loadData()) as PersistedPluginData | null;
-    this.settings = { ...DEFAULT_SETTINGS, ...(raw?.settings ?? {}) };
+    const saved = raw?.settings;
+    const permissionMode = saved?.permissionMode ?? DEFAULT_SETTINGS.permissionMode;
+    this.settings = {
+      ...DEFAULT_SETTINGS, ...saved,
+      defaultThreadPermission: saved?.defaultThreadPermission ?? permissionMode,
+      inlineMentionPermission: saved?.inlineMentionPermission ?? permissionMode,
+    };
     this.savedReceiptsCache = raw?.receipts ?? {};
   }
 
@@ -1736,6 +1740,9 @@ export default class AgentPostPlugin extends Plugin {
       agyPath: "",
       claudePath: "",
       workbuddyPath: "",
+      opencodePath: "",
+      dshPath: "",
+      acpCommand: "",
     };
     const payload: PersistedPluginData = {
       settings: sharedSettings,

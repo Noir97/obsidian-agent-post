@@ -110,6 +110,10 @@ export class RelayEngine implements RunQuery {
     return this.runs.getActiveRunForFile(filePath);
   }
 
+  getActiveRunAffectingFile(filePath: string): ActiveRunState | undefined {
+    return this.runs.getActiveRunAffectingFile(filePath);
+  }
+
   isTargetBusy(filePath: string, threadId?: string): boolean {
     return this.runs.isTargetBusy(filePath, threadId);
   }
@@ -137,6 +141,7 @@ export class RelayEngine implements RunQuery {
       nextDefaultTarget: string;
       receiptKey?: string;
       senderHandle?: string;
+      expectedRun?: ActiveRunState;
     }
   ): Promise<{ ok: boolean; mode?: SteerMode; error?: string }> {
     const text = rawText.trim();
@@ -144,8 +149,8 @@ export class RelayEngine implements RunQuery {
       return { ok: false, error: "纠偏内容不能为空" };
     }
 
-    const run = this.runs.getActiveRunForFile(filePath);
-    if (!run) {
+    const run = this.runs.getActiveRunAffectingFile(filePath);
+    if (!run || (commitDraft?.expectedRun && commitDraft.expectedRun !== run)) {
       return { ok: false, error: "当前文档没有正在运行的 Agent 任务" };
     }
 
@@ -195,6 +200,9 @@ export class RelayEngine implements RunQuery {
       enrichedPrompt = `${text}\n\n[Referenced Notes]\n${refs}`;
     }
 
+    if (run.abortController.signal.aborted || this.runs.get(run.receiptKey) !== run) {
+      return { ok: false, error: "Agent 任务已结束" };
+    }
     let resolvePendingSteer!: () => void;
     const prevPending = run.pendingSteerPromise;
     const currentSteerPromise = new Promise<void>((r) => {
@@ -228,11 +236,12 @@ export class RelayEngine implements RunQuery {
           const shouldResetDraft = Boolean(
             liveDraft &&
               liveDraft.checked &&
+              liveDraft.targets.map((h) => "@" + h).join(" ") === commitDraft.nextDefaultTarget &&
               liveDraft.draftText.trim() === text.trim()
           );
           return commitSteerTurnAndResetDraft({
             markdown: latest,
-            turnSeq: run.turnSeq ?? 1,
+            turnSeq: run.filePath === filePath ? run.turnSeq ?? 1 : undefined,
             steerIndex: run.steers.length,
             steerText: text,
             senderHandle: commitDraft.senderHandle ?? "@me",
@@ -284,7 +293,7 @@ export class RelayEngine implements RunQuery {
       if (this.receipts.hasProcessedOrRunning(trigger.receiptKey)) continue;
 
       // Route confirmed bottom `## @me` drafts on an active file straight to mid-turn Steering
-      const activeRun = this.runs.getActiveRunForFile(filePath);
+      const activeRun = this.runs.getActiveRunAffectingFile(filePath);
       if (
         activeRun &&
         trigger.kind === "draft-gate" &&
@@ -292,7 +301,7 @@ export class RelayEngine implements RunQuery {
           (tgt) => tgt.toLowerCase() === activeRun.targetHandle.toLowerCase()
         )
       ) {
-        const steered = await this.dispatchDraftSteer(filePath, trigger);
+        const steered = await this.dispatchDraftSteer(filePath, trigger, activeRun);
         if (steered) dispatched++;
         continue;
       }
@@ -324,7 +333,8 @@ export class RelayEngine implements RunQuery {
 
   private async dispatchDraftSteer(
     filePath: string,
-    trigger: ParsedTrigger
+    trigger: ParsedTrigger,
+    expectedRun: ActiveRunState
   ): Promise<boolean> {
     const claimed = await this.receipts.claim(
       trigger.receiptKey,
@@ -336,6 +346,7 @@ export class RelayEngine implements RunQuery {
     try {
       const nextTarget = trigger.targets.map((tgt) => `@${tgt}`).join(" ");
       const res = await this.steerFile(filePath, trigger.prompt, {
+        expectedRun,
         nextDefaultTarget: nextTarget,
         receiptKey: trigger.receiptKey,
         senderHandle: trigger.senderHandle,
@@ -682,33 +693,105 @@ export class RelayEngine implements RunQuery {
 
           const permissionMode =
             trigger.kind === "draft-gate"
-              ? settings.defaultThreadPermission
-              : settings.inlineMentionPermission;
+              ? settings.defaultThreadPermission ?? settings.permissionMode
+              : settings.inlineMentionPermission ?? settings.permissionMode;
 
-          const result = await adapter.sendTurn({
-            threadId:
-              contact.provider === "agy" && contact.appSource === "desktop-app"
-                ? undefined
-                : contact.threadId || undefined,
-            prompt: envelope,
-            cwd: this.vault.getVaultRootPath(),
-            vaultPath: this.vault.getVaultRootPath(),
-            permissionMode,
-            model: getProviderModel(settings, contact.provider),
-            images: imageAttachments,
-            appSource: contact.appSource,
-            forkSeedContext,
-            signal: abortController.signal,
-            onSteerReady: (controller) => {
-              runState.steerController = controller;
-              this.emitProgress(runState);
-            },
-            onProgress: (ev) => {
-              runState.stage = ev.stage;
-              runState.statusText = ev.message;
-              this.emitProgress(runState);
-            },
-          });
+          let result;
+          try {
+            result = await adapter.sendTurn({
+              threadId:
+                contact.provider === "agy" && contact.appSource === "desktop-app"
+                  ? undefined
+                  : contact.threadId || undefined,
+              prompt: envelope,
+              cwd: this.vault.getVaultRootPath(),
+              vaultPath: this.vault.getVaultRootPath(),
+              permissionMode,
+              model: getProviderModel(settings, contact.provider),
+              images: imageAttachments,
+              appSource: contact.appSource,
+              forkSeedContext,
+              signal: abortController.signal,
+              onSteerReady: (controller) => {
+                runState.steerController = controller;
+                this.emitProgress(runState);
+              },
+              onProgress: (ev) => {
+                runState.stage = ev.stage;
+                runState.statusText = ev.message;
+                this.emitProgress(runState);
+              },
+            });
+          } catch (sendErr) {
+            const errText =
+              sendErr instanceof Error ? sendErr.message : String(sendErr);
+            const isCrossAppAgy =
+              contact.provider === "agy" &&
+              Boolean(contact.threadId) &&
+              /belongs to another app|cannot be loaded or resumed here/i.test(
+                errText
+              );
+            if (!isCrossAppAgy || abortController.signal.aborted) {
+              throw sendErr;
+            }
+
+            // Self-heal Desktop-App-owned Antigravity sessions (even if mislabeled `app_source: cli`):
+            // seed recent Markdown context and fork cleanly onto a new CLI ACP session.
+            let retrySeed = forkSeedContext;
+            if (
+              !retrySeed &&
+              contact.filePath &&
+              (await this.vault.exists(contact.filePath))
+            ) {
+              const hist = await this.vault.read(contact.filePath);
+              retrySeed = buildForkSeedExcerpt(hist, 8000);
+            }
+            const forkEnvelope = buildAgentEnvelope({
+              userPrompt: trigger.prompt,
+              senderHandle: trigger.senderHandle,
+              targetHandle: contact.handle,
+              sourcePath,
+              currentHeading: trigger.currentHeading,
+              contextSnippet: trigger.contextSnippet,
+              hydratedNotes,
+              contactsRoster: this.contacts.listAll(false),
+              isInlineMention: isInlineOrDelegation,
+              mode: isSameThreadDoc ? "bootstrap" : envelopeMode,
+              roomParticipants,
+              hop: trigger.hop,
+              maxHops: settings.defaultAutoRelayMaxHops,
+              forkSeedContext: retrySeed,
+              artifactsDir: effectiveArtifactsDir,
+            });
+            runState.statusText = `检测到 @${contact.handle} 为桌面端会话，正自动续建 CLI 会话...`;
+            this.emitProgress(runState);
+
+            result = await adapter.sendTurn({
+              threadId: undefined,
+              prompt: forkEnvelope,
+              cwd: this.vault.getVaultRootPath(),
+              vaultPath: this.vault.getVaultRootPath(),
+              permissionMode,
+              model: getProviderModel(settings, contact.provider),
+              images: imageAttachments,
+              appSource: "desktop-app",
+              forkSeedContext: retrySeed,
+              signal: abortController.signal,
+              onSteerReady: (controller) => {
+                runState.steerController = controller;
+                this.emitProgress(runState);
+              },
+              onProgress: (ev) => {
+                runState.stage = ev.stage;
+                runState.statusText = ev.message;
+                this.emitProgress(runState);
+              },
+            });
+            result = {
+              ...result,
+              forkedFrom: contact.threadId,
+            };
+          }
 
           const hydratedPaths = [
             ...hydratedNotes.map(

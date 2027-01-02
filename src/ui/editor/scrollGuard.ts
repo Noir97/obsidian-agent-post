@@ -106,7 +106,7 @@ export function createExternalUpdateScrollGuard() {
           return;
         }
 
-        const isUserEdit = update.transactions.some(
+        let isUserEdit = update.transactions.some(
           (tr) =>
             tr.isUserEvent("input") ||
             tr.isUserEvent("delete") ||
@@ -114,6 +114,33 @@ export function createExternalUpdateScrollGuard() {
             tr.isUserEvent("redo") ||
             tr.isUserEvent("move")
         );
+
+        // Fallback for Obsidian smart-Enter / list continuation / CJK IME transactions that
+        // omit CM6's `userEvent: "input"` annotation while the editor is actively focused.
+        if (!isUserEdit && this.view.hasFocus) {
+          let totalInserted = 0;
+          let totalDeleted = 0;
+          let looksProgrammatic = false;
+          update.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
+            totalDeleted += toA - fromA;
+            const ins = inserted.toString();
+            totalInserted += ins.length;
+            if (
+              ins.includes("%% ap:") ||
+              ins.includes("### T") ||
+              fromA < 40
+            ) {
+              looksProgrammatic = true;
+            }
+          });
+          if (
+            !looksProgrammatic &&
+            totalInserted <= 32 &&
+            totalDeleted <= 32
+          ) {
+            isUserEdit = true;
+          }
+        }
 
         const prevDoc = update.startState.doc;
         const prevCursorLine = prevDoc.lineAt(

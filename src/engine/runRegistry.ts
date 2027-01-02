@@ -30,6 +30,7 @@ export interface ActiveRunState {
  */
 export interface RunQuery {
   getActiveRunForFile(filePath: string): ActiveRunState | undefined;
+  getActiveRunAffectingFile(filePath: string): ActiveRunState | undefined;
   isTargetBusy(filePath: string, threadId?: string): boolean;
   getActiveRuns(): ActiveRunState[];
 }
@@ -77,6 +78,21 @@ export class RunRegistry implements RunQuery {
   }
 
   /**
+   * Returns an active run affecting `filePath` — either initiated directly in `filePath`
+   * OR targeting this Agent's canonical Thread from a Multi-Agent Room / inline mention.
+   */
+  getActiveRunAffectingFile(filePath: string): ActiveRunState | undefined {
+    let secondary: ActiveRunState | undefined;
+    for (const run of this.runs.values()) {
+      if (run.filePath === filePath) return run;
+      if (!secondary && run.targetFilePath === filePath) {
+        secondary = run;
+      }
+    }
+    return secondary;
+  }
+
+  /**
    * Returns true if ANY active local run is currently targeting this file or external thread ID
    * (whether initiated directly in this Thread, from a Multi-Agent Room, or via an inline @mention).
    */
@@ -101,7 +117,7 @@ export class RunRegistry implements RunQuery {
   cancelAllRunsForFile(filePath: string): number {
     let count = 0;
     for (const run of this.runs.values()) {
-      if (run.filePath === filePath) {
+      if (run.filePath === filePath || run.targetFilePath === filePath) {
         run.abortController.abort();
         count++;
       }

@@ -355,6 +355,41 @@ export function createTurnHistoryFoldField(callbacks: ThreadWidgetCallbacks) {
         tr.state.selection.main.head > prev.collapsedRange.from &&
         tr.state.selection.main.head < prev.collapsedRange.to;
 
+      // Fast-path: normal typing / pressing Enter in the bottom draft zone strictly below
+      // the collapsed history range does not change turn structure — map decorations in O(1)
+      // instead of re-scanning the entire document string on every keystroke.
+      if (
+        !forced &&
+        !lpChanged &&
+        !selJumpedInside &&
+        tr.docChanged &&
+        prev.collapsedRange !== null
+      ) {
+        const collapsedTo = prev.collapsedRange.to;
+        let onlyTrailingPlainEdit = true;
+        tr.changes.iterChanges((fromA, _toA, _fromB, _toB, inserted) => {
+          if (!onlyTrailingPlainEdit) return;
+          if (fromA <= collapsedTo) {
+            onlyTrailingPlainEdit = false;
+            return;
+          }
+          const ins = inserted.toString();
+          if (
+            ins.includes("### T") ||
+            ins.includes("```") ||
+            ins.includes("~~~")
+          ) {
+            onlyTrailingPlainEdit = false;
+          }
+        });
+        if (onlyTrailingPlainEdit) {
+          return {
+            ...prev,
+            decorations: prev.decorations.map(tr.changes),
+          };
+        }
+      }
+
       if (forced || tr.docChanged || lpChanged || selJumpedInside) {
         return computeTurnFoldFieldState(
           tr.state,

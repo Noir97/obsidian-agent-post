@@ -136,8 +136,11 @@ class DraftActionBarWidget extends WidgetType {
         1,
         Math.round((Date.now() - cur.startedAt) / 1000)
       );
-      status.textContent = cur.statusText;
-      status.setAttribute("title", cur.statusText);
+      const source = cur.filePath !== this.filePath
+        ? cur.filePath.split("/").pop()?.replace(/\.md$/i, "")
+        : undefined;
+      status.textContent = source ? `${source} · ${cur.statusText}` : cur.statusText;
+      status.setAttribute("title", status.textContent);
       elapsed.textContent = formatElapsed(elapsedSec);
 
       if (cur.steerController) {

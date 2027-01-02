@@ -197,7 +197,7 @@ export class ExternalSyncEngine {
 
       for (const [provider, list] of byProvider.entries()) {
         const adapter = this.adapters[provider];
-        if (!adapter) continue;
+        if (!adapter || adapter.supportsHistory === false) continue;
         let externalIndex: ExternalThreadSummary[] = [];
         try {
           externalIndex = await adapter.listExternalThreads(200);

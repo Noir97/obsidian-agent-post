@@ -291,14 +291,19 @@ describe("Architecture Invariants (P0 & P1 Astra Audit)", () => {
     const roomPromise = relay.processFile(roomPath);
     await runStartedPromise;
 
-    // Coder's Thread MUST be marked busy even though the active run originated in DevRoom.md!
+    // Coder's Thread MUST be marked busy & visible as running in File Explorer even though
+    // the active run originated in DevRoom.md, with DevRoom.md as the source.
     expect(relay.runs.isTargetBusy(agentPath, "codex_coder_1")).toBe(true);
+    expect(relay.getActiveRunForFile(roomPath)?.targetHandle).toBe("Coder");
+    expect(relay.getActiveRunForFile(agentPath)).toBeUndefined();
+    expect(relay.getActiveRunAffectingFile(agentPath)?.filePath).toBe(roomPath);
     expect(await sync.syncBoundThreads()).toBe(0);
     expect(await vault.read(agentPath)).not.toContain("Should NOT sync while Room runs");
 
     releaseRun();
     expect(await roomPromise).toBe(1);
     expect(relay.runs.isTargetBusy(agentPath, "codex_coder_1")).toBe(false);
+    expect(relay.getActiveRunAffectingFile(agentPath)).toBeUndefined();
   });
 
   it("P0-3: appendExternalTurns keeps distinct-ID repeated short turns while suppressing genuine single local echo", () => {
@@ -937,4 +942,60 @@ describe("Architecture Invariants (P0 & P1 Astra Audit)", () => {
     expect(bottomDraft?.checked).toBe(false);
     expect(bottomDraft?.targets).toEqual(["Alpha"]);
   });
+});
+
+it("steers and stops a Room run from its private Thread without another send or Room draft loss", async () => {
+  const vault = new FaultInjectableVault();
+  const thread = "Threads/Coder.md";
+  const room = "Rooms/Review.md";
+  const confirm = (doc: string, text: string) => doc
+    .replace("## @me\n", "## @me\n\n" + text + "\n")
+    .replace("- [ ] 发送给 @Coder", "- [x] 发送给 @Coder");
+  await vault.create(thread, updateFrontmatter(renderNewThreadDocument({
+    handle: "Coder", provider: "codex", threadId: "local-thread",
+  }), { next_turn_seq: 17 }));
+  await vault.create(room, confirm(renderNewRoomDocument({
+    title: "Review", participants: ["Coder"],
+  }), "start"));
+  const contacts = new ContactsRegistry();
+  await contacts.rebuildFromVault(vault);
+  let started!: () => void;
+  const ready = new Promise<void>((resolve) => { started = resolve; });
+  const calls: SendTurnRequest[] = [];
+  const steers: string[] = [];
+  const codex: AgentAdapter = {
+    id: "codex",
+    detectRuntime: async () => ({ provider: "codex", available: true }),
+    listExternalThreads: async () => [],
+    fetchExternalTurns: async () => [],
+    sendTurn: async (req) => {
+      calls.push(req);
+      if (calls.length > 1) throw new Error("duplicate send");
+      req.onSteerReady?.({ mode: "native", steer: async (text) => {
+        steers.push(text);
+        return { accepted: true, mode: "native" };
+      }});
+      started();
+      await new Promise<void>((resolve) => req.signal?.addEventListener("abort", () => resolve()));
+      throw new Error("cancelled");
+    },
+  };
+  const relay = new RelayEngine(vault, contacts, new ReceiptStore(), { codex }, () => DEFAULT_SETTINGS);
+  const running = relay.processFile(room);
+  await ready;
+  expect(relay.getActiveRunAffectingFile(thread)?.filePath).toBe(room);
+  await vault.process(room, (doc) => doc.replace("## @me\n", "## @me\n\nroom draft\n"));
+  await vault.process(thread, (doc) => confirm(doc, "change direction"));
+  expect(await relay.processFile(thread)).toBe(1);
+  expect(await relay.processFile(thread)).toBe(0);
+  expect(calls).toHaveLength(1);
+  expect(calls[0].permissionMode).toBe("full");
+  expect(steers).toEqual(["change direction"]);
+  expect(await vault.read(thread)).toContain("ap:turn=steer_017_1");
+  expect(findDraftZone(await vault.read(thread))?.checked).toBe(false);
+  expect(findDraftZone(await vault.read(room))?.draftText).toBe("room draft");
+  expect(relay.cancelAllRunsForFile(thread)).toBe(1);
+  expect(calls[0].signal?.aborted).toBe(true);
+  await running;
+  expect(relay.getActiveRunAffectingFile(thread)).toBeUndefined();
 });

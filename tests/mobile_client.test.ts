@@ -123,7 +123,7 @@ describe("v0.5.0 Mobile Client Dual-Mode Compatibility", () => {
     };
 
     const mockCm = {
-      Decoration: { none: {}, widget: () => ({}) },
+      Decoration: { none: {}, widget: () => ({}), line: () => ({}), replace: () => ({}) },
       EditorView: { decorations: { from: () => ({}) } },
       ViewPlugin: { fromClass: () => ({}) },
       WidgetType: class {},
@@ -306,6 +306,12 @@ describe("v0.5.0 Mobile Client Dual-Mode Compatibility", () => {
     const ranges = findHiddenProtocolMetaRanges(sample);
     expect(ranges.map((r) => r.kind)).toEqual(["line", "inline", "line"]);
 
+    // CRITICAL CM6 INVARIANT: no hidden meta range may ever span a newline `\n`
+    // (cross-newline Decoration.replace merges adjacent .cm-line nodes and corrupts Live Preview)
+    for (const r of ranges) {
+      expect(sample.slice(r.from, r.to)).not.toContain("\n");
+    }
+
     // Applying the hidden ranges strips all ap:... metadata cleanly while keeping user comments intact
     let visible = sample;
     for (const r of [...ranges].sort((a, b) => b.from - a.from)) {
@@ -315,7 +321,8 @@ describe("v0.5.0 Mobile Client Dual-Mode Compatibility", () => {
     expect(visible).not.toContain("ap:done=");
     expect(visible).toContain("%% @Reviewer please check this paragraph %%");
     expect(visible).toContain("- [x] @Reviewer review this");
-    expect(visible).toContain("### T056 · @me · 2027-01-01 16:31\n\nHello world");
+    expect(visible).toContain("### T056 · @me · 2027-01-01 16:31");
+    expect(visible).toContain("Hello world");
   });
 
   it("prefers Obsidian getLanguage() so English Obsidian on a Chinese OS resolves to 'en'", () => {
@@ -338,6 +345,9 @@ describe("v0.5.0 Mobile Client Dual-Mode Compatibility", () => {
         agyPath: "",
         claudePath: "",
         workbuddyPath: "",
+        opencodePath: "",
+        dshPath: "",
+        acpCommand: "",
       })
     );
     const prevWindow = (globalThis as Record<string, unknown>).window;

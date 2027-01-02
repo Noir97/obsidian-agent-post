@@ -341,7 +341,8 @@ export function commitUserTurnAndResetDraft(
 
 export interface CommitSteerTurnOptions {
   markdown: string;
-  turnSeq: number;
+  /** A steer submitted in a different file gets a local turn number. */
+  turnSeq?: number;
   steerIndex: number;
   steerText: string;
   senderHandle: string;
@@ -362,9 +363,10 @@ export function commitSteerTurnAndResetDraft(
 ): string {
   const ts = opts.timestamp ?? formatTimestamp();
   const modeLabel = opts.mode === "native" ? "原生纠偏" : "中途转向";
-  const heading = `${buildTurnHeading(opts.turnSeq, opts.senderHandle, ts)} · ${modeLabel}`;
+  const seq = opts.turnSeq ?? resolveNextTurnSeq(opts.markdown, splitFrontmatter(opts.markdown).data);
+  const heading = `${buildTurnHeading(seq, opts.senderHandle, ts)} · ${modeLabel}`;
   const metaParts = [
-    `ap:turn=steer_${String(opts.turnSeq).padStart(3, "0")}_${opts.steerIndex}`,
+    `ap:turn=steer_${String(seq).padStart(3, "0")}_${opts.steerIndex}`,
     `from=${opts.senderHandle}`,
     `mode=${opts.mode}`,
   ];
@@ -378,7 +380,10 @@ export function commitSteerTurnAndResetDraft(
     nextDefaultTarget: opts.nextDefaultTarget,
   });
 
-  return updateFrontmatter(nextDoc, { updated: ts });
+  return updateFrontmatter(nextDoc, {
+    updated: ts,
+    ...(opts.turnSeq === undefined ? { next_turn_seq: seq + 1 } : {}),
+  });
 }
 
 export interface AppendAssistantTurnOptions {

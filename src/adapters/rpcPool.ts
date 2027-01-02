@@ -183,7 +183,7 @@ export class WarmJsonRpcPool {
             child.kill("SIGTERM");
             const forceTimer = setTimeout(() => {
               try {
-                if (!child.killed) child.kill("SIGKILL");
+                if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
               } catch {
                 // already exited
               }
@@ -198,8 +198,14 @@ export class WarmJsonRpcPool {
 
     this.allWorkers.add(worker);
 
-    child.stdout.on("data", (chunk: Buffer) => {
-      stdoutBuf += chunk.toString("utf8");
+    child.stdin.on("error", (err) => {
+      worker.alive = false;
+      handlers?.onError?.(err);
+    });
+    // JSON lines may split a multibyte character across pipe reads.
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      stdoutBuf += chunk;
       const lines = stdoutBuf.split(/\r?\n/);
       stdoutBuf = lines.pop() ?? "";
       for (const ln of lines) {

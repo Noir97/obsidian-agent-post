@@ -1,3 +1,4 @@
+import { ALL_PROVIDER_IDS } from "../protocol/providers";
 import {
   AgentAdapter,
   ExternalRunInfo,
@@ -52,10 +53,9 @@ export class NoopMobileAdapter implements AgentAdapter {
 }
 
 export function createMobileNoopAdapters(): Record<ProviderId, AgentAdapter> {
-  return {
-    codex: new NoopMobileAdapter("codex"),
-    agy: new NoopMobileAdapter("agy"),
-    claude: new NoopMobileAdapter("claude"),
-    workbuddy: new NoopMobileAdapter("workbuddy"),
-  };
+  const map = {} as Record<ProviderId, AgentAdapter>;
+  for (const pid of ALL_PROVIDER_IDS) {
+    map[pid] = new NoopMobileAdapter(pid);
+  }
+  return map;
 }

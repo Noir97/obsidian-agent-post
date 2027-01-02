@@ -11,11 +11,23 @@ export interface ProviderMeta {
   readonly builtinDescription: string;
   readonly modelSettingKey: keyof Pick<
     AgentPostSettings,
-    "codexModel" | "agyModel" | "claudeModel" | "workbuddyModel"
+    | "codexModel"
+    | "agyModel"
+    | "claudeModel"
+    | "workbuddyModel"
+    | "opencodeModel"
+    | "dshModel"
+    | "acpModel"
   >;
   readonly pathConfigKey: keyof Pick<
     LocalDeviceConfig,
-    "codexPath" | "agyPath" | "claudePath" | "workbuddyPath"
+    | "codexPath"
+    | "agyPath"
+    | "claudePath"
+    | "workbuddyPath"
+    | "opencodePath"
+    | "dshPath"
+    | "acpCommand"
   >;
 }
 
@@ -72,6 +84,42 @@ export const PROVIDER_CATALOG: Record<ProviderId, ProviderMeta> = {
     modelSettingKey: "workbuddyModel",
     pathConfigKey: "workbuddyPath",
   },
+  opencode: {
+    id: "opencode",
+    displayName: "OpenCode",
+    dropdownLabel: "OpenCode (opencode)",
+    shortBadge: "OpenCode",
+    explorerTag: "OC",
+    quickRepliesName: "OpenCode Quick Replies",
+    builtinAliases: ["oc"],
+    builtinDescription: "通用 OpenCode（ACP · 多模型开源终端 Agent）",
+    modelSettingKey: "opencodeModel",
+    pathConfigKey: "opencodePath",
+  },
+  dsh: {
+    id: "dsh",
+    displayName: "DeepSeek Harness",
+    dropdownLabel: "DeepSeek Harness (dsh)",
+    shortBadge: "DSH",
+    explorerTag: "DSH",
+    quickRepliesName: "DSH Quick Replies",
+    builtinAliases: ["deepseek-harness"],
+    builtinDescription: "通用 DeepSeek Harness（ACP · dsh）",
+    modelSettingKey: "dshModel",
+    pathConfigKey: "dshPath",
+  },
+  acp: {
+    id: "acp",
+    displayName: "Custom ACP",
+    dropdownLabel: "Custom ACP (goose / kimi / gemini...)",
+    shortBadge: "ACP",
+    explorerTag: "ACP",
+    quickRepliesName: "Custom ACP Quick Replies",
+    builtinAliases: ["custom-acp"],
+    builtinDescription: "通用自定义 ACP Harness（任意兼容 ACP v1 的本地 CLI）",
+    modelSettingKey: "acpModel",
+    pathConfigKey: "acpCommand",
+  },
 };
 
 export const ALL_PROVIDER_IDS: readonly ProviderId[] = [
@@ -79,6 +127,9 @@ export const ALL_PROVIDER_IDS: readonly ProviderId[] = [
   "agy",
   "claude",
   "workbuddy",
+  "opencode",
+  "dsh",
+  "acp",
 ];
 
 export function isProviderId(raw: unknown): raw is ProviderId {

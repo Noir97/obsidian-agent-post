@@ -30,11 +30,7 @@ export function findHiddenProtocolMetaRanges(docText: string): HiddenMetaRange[]
     const hasTrailingNewline = i < lines.length - 1;
 
     if (STANDALONE_PROTOCOL_META_LINE_RE.test(line)) {
-      if (hasTrailingNewline) {
-        ranges.push({ from: lineFrom, to: lineTo + 1, kind: "line" });
-      } else if (lineFrom > 0) {
-        ranges.push({ from: lineFrom - 1, to: lineTo, kind: "line" });
-      } else if (lineTo > lineFrom) {
+      if (lineTo > lineFrom) {
         ranges.push({ from: lineFrom, to: lineTo, kind: "line" });
       }
     } else if (line.includes("%%") && line.includes("ap:")) {
@@ -54,6 +50,62 @@ export function findHiddenProtocolMetaRanges(docText: string): HiddenMetaRange[]
   return ranges;
 }
 
+function selectionTouchesMetaLine(state: EditorState): boolean {
+  const { from, to } = state.selection.main;
+  const startLn = state.doc.lineAt(from).number;
+  const endLn = state.doc.lineAt(to).number;
+  // Cap scan if user selected the whole document
+  if (endLn - startLn > 40) return true;
+  for (let ln = startLn; ln <= endLn; ln++) {
+    const text = state.doc.line(ln).text;
+    if (text.includes("%%") && text.includes("ap:")) return true;
+  }
+  return false;
+}
+
+function changesMayAffectMeta(
+  startState: EditorState,
+  endState: EditorState,
+  changes: import("@codemirror/state").ChangeSet
+): boolean {
+  let affected = false;
+  changes.iterChanges((fromA, toA, fromB, toB, inserted) => {
+    if (affected) return;
+    const insText = inserted.toString();
+    if (insText.includes("%%") || insText.includes("ap:")) {
+      affected = true;
+      return;
+    }
+    const startLnA = startState.doc.lineAt(fromA).number;
+    const endLnA = startState.doc.lineAt(toA).number;
+    if (endLnA - startLnA > 20) {
+      affected = true;
+      return;
+    }
+    for (let ln = startLnA; ln <= endLnA; ln++) {
+      const text = startState.doc.line(ln).text;
+      if (text.includes("%%") && text.includes("ap:")) {
+        affected = true;
+        return;
+      }
+    }
+    const startLnB = endState.doc.lineAt(fromB).number;
+    const endLnB = endState.doc.lineAt(toB).number;
+    if (endLnB - startLnB > 20) {
+      affected = true;
+      return;
+    }
+    for (let ln = startLnB; ln <= endLnB; ln++) {
+      const text = endState.doc.line(ln).text;
+      if (text.includes("%%") && text.includes("ap:")) {
+        affected = true;
+        return;
+      }
+    }
+  });
+  return affected;
+}
+
 function buildHiddenProtocolMetaDecorations(
   state: EditorState,
   livePreviewField?: StateField<boolean>,
@@ -66,24 +118,40 @@ function buildHiddenProtocolMetaDecorations(
   if (!isLivePreview) return Decoration.none;
 
   const sel = state.selection.main;
-  const ranges = findHiddenProtocolMetaRanges(state.doc.toString());
   const builder = new RangeSetBuilder<Decoration>();
+  const hiddenLineDeco = Decoration.line({ class: "ap-hidden-meta-line" });
+  const doc = state.doc;
 
-  for (const r of ranges) {
-    // Skip ranges already covered by collapsed older-turns block replace to prevent overlapping decorations
+  for (let ln = 1; ln <= doc.lines; ln++) {
+    const line = doc.line(ln);
+    // Skip lines already covered by collapsed older-turns block replace
     if (
       collapsedRange &&
-      r.from >= collapsedRange.from &&
-      r.to <= collapsedRange.to
+      line.from >= collapsedRange.from &&
+      line.to <= collapsedRange.to
     ) {
       continue;
     }
-    // Reveal inline receipt stamp if cursor is explicitly inside it
-    if (r.kind === "inline" && sel.from <= r.to && sel.to >= r.from) {
-      continue;
-    }
-    if (r.to > r.from) {
-      builder.add(r.from, r.to, Decoration.replace({}));
+    const text = line.text;
+    if (!text.includes("%%") || !text.includes("ap:")) continue;
+
+    if (STANDALONE_PROTOCOL_META_LINE_RE.test(text)) {
+      // Reveal standalone meta line only if cursor is explicitly on it
+      if (sel.from <= line.to && sel.to >= line.from) continue;
+      // Use Decoration.line (never cross-newline Decoration.replace) so CM6 / Live Preview
+      // never merges adjacent lines or corrupts Markdown line rendering on Enter.
+      builder.add(line.from, line.from, hiddenLineDeco);
+    } else {
+      INLINE_PROTOCOL_STAMP_RE.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = INLINE_PROTOCOL_STAMP_RE.exec(text)) !== null) {
+        const from = line.from + m.index;
+        const to = from + m[0].length;
+        if (sel.from <= to && sel.to >= from) continue;
+        if (to > from) {
+          builder.add(from, to, Decoration.replace({}));
+        }
+      }
     }
   }
 
@@ -116,7 +184,34 @@ export function createHiddenProtocolMetaField(
         tr.startState.field(livePreviewField, false) !==
           tr.state.field(livePreviewField, false);
 
-      if (tr.docChanged || tr.selection || foldChanged || lpChanged) {
+      if (foldChanged || lpChanged) {
+        return buildHiddenProtocolMetaDecorations(
+          tr.state,
+          livePreviewField,
+          nextCollapsed
+        );
+      }
+
+      const selMayChange =
+        Boolean(tr.selection) &&
+        (selectionTouchesMetaLine(tr.startState) ||
+          selectionTouchesMetaLine(tr.state));
+
+      if (tr.docChanged) {
+        if (
+          selMayChange ||
+          changesMayAffectMeta(tr.startState, tr.state, tr.changes)
+        ) {
+          return buildHiddenProtocolMetaDecorations(
+            tr.state,
+            livePreviewField,
+            nextCollapsed
+          );
+        }
+        return decorations.map(tr.changes);
+      }
+
+      if (selMayChange) {
         return buildHiddenProtocolMetaDecorations(
           tr.state,
           livePreviewField,

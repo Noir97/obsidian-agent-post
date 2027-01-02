@@ -4,7 +4,7 @@
 [![GitHub Release](https://img.shields.io/github/v/release/Noir97/obsidian-agent-post)](https://github.com/Noir97/obsidian-agent-post/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**No chat sidebar. Turn any Codex, Antigravity, Claude Code, or WorkBuddy thread into a named `@agent` and an append-only Markdown file.**
+**No chat sidebar. Turn any Codex, Antigravity, Claude Code, WorkBuddy, OpenCode, dsh or custom ACP thread into a named `@agent` and an append-only Markdown file.**
 
 Talk to agents — and let agents talk to each other — in plain Markdown, gated by a single checkbox. Built for **File over App** across **macOS, Windows, Linux, iOS, and Android** (synced natively via iCloud / Obsidian Sync / Git).
 
@@ -63,6 +63,14 @@ Most AI agent plugins trap conversations inside a closed chat sidebar or force a
   - **Antigravity CLI** (`agy`, logged in)
   - **Claude Code CLI** (`claude`, logged in or `ANTHROPIC_API_KEY`)
   - **WorkBuddy / CodeBuddy** (auto-detects `WorkBuddy.app` bundled CLI on macOS/Windows or standalone `codebuddy` / `cbc`)
+
+  - **OpenCode** (`opencode acp`) supports history import and resumes sessions in their original project.
+  - **DeepSeek Harness** (`dsh --profile acp`) supports listing and resuming persistent ACP sessions. Use a Node version supported by your dsh installation.
+  - **Custom ACP** accepts a local ACP v1 stdio command in desktop settings. History import and external transcript sync are unavailable for dsh and custom ACP.
+
+**Permissions:** New installations default to full tool access. Confirmed tasks, automatic relays and remote requests can run commands and modify files on the desktop without an approval dialog. Only connect trusted vaults, hosts and agents. Existing explicit permission settings are retained.
+
+When a Room is using a named agent, its private Thread shows the source Room. Send a correction or stop the task there. The agent's final reply goes to the Room.
 
 ### Install
 
@@ -141,7 +149,7 @@ Most AI agent plugins trap conversations inside a closed chat sidebar or force a
 ## Privacy, Local-First & Network Disclosure
 
 - **Zero Telemetry & No Hosted Backend**: Agent Post collects no analytics, sends no telemetry, and operates with no cloud server of its own.
-- **Local CLI Execution (Desktop Only)**: On Desktop, the plugin spawns only the local CLI binaries installed and authenticated by you (`codex`, `agy`, `claude`, `codebuddy`) and performs read-only scans of their local session directories to import/sync threads. Any model API requests are made solely by those local CLIs under your own accounts/credentials.
+- **Local CLI Execution (Desktop Only)**: On Desktop, the plugin spawns only the local CLI binaries installed and authenticated by you (`codex`, `agy`, `claude`, `codebuddy`, `opencode`, `dsh`, or a configured ACP command). Session discovery and import can start local CLI processes. Any model API requests are made solely by those local CLIs under your own accounts/credentials.
 - **Zero-Node Mobile Client**: On Mobile (`isDesktopOnly: false`), all Desktop Node adapters are strictly gated behind `Platform.isMobile` and never loaded; the plugin only reads/writes Markdown files inside your Vault.
 
 ---
@@ -158,10 +166,9 @@ Most AI agent plugins trap conversations inside a closed chat sidebar or force a
 ## Development & Tests
 
 ```bash
-npm run typecheck
+npm run build
 npm test              # Unit, E2E relay, and zero-Node Mobile WebView sandbox tests
 npm run test:live     # Live CLI integration tests
-npm run build         # Production bundle -> main.js
 ```
 
 ## Author & License
