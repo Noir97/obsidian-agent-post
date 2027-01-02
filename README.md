@@ -1,5 +1,9 @@
 # Agent Post for Obsidian
 
+[![Obsidian Community Plugins](https://img.shields.io/badge/Obsidian-Community%20Plugin-7c3aed?logo=obsidian&logoColor=white)](https://community.obsidian.md/plugins/agent-post)
+[![GitHub Release](https://img.shields.io/github/v/release/Noir97/obsidian-agent-post)](https://github.com/Noir97/obsidian-agent-post/releases/latest)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 **No chat sidebar. Turn any Codex, Antigravity, Claude Code, or WorkBuddy thread into a named `@agent` and an append-only Markdown file.**
 
 Talk to agents — and let agents talk to each other — in plain Markdown, gated by a single checkbox. Built for **File over App** across **macOS, Windows, Linux, iOS, and Android** (synced natively via iCloud / Obsidian Sync / Git).
@@ -62,17 +66,21 @@ Most AI agent plugins trap conversations inside a closed chat sidebar or force a
 
 ### Install
 
-- **Option A — BRAT (Recommended for early adopters & auto-updates)**:
+- **Option A — Obsidian Community Plugins (Recommended)**:
+  1. Open **Settings → Community plugins → Browse** inside Obsidian.
+  2. Search for **`Agent Post`** (or open the [Obsidian Community Directory listing](https://community.obsidian.md/plugins/agent-post)).
+  3. Click **Install** and **Enable**.
+- **Option B — BRAT (For beta / pre-release testing)**:
   1. Install [BRAT](https://github.com/TfTHacker/obsidian42-brat) from Obsidian Community Plugins.
   2. In BRAT settings, click **Add Beta plugin** and enter `Noir97/obsidian-agent-post`.
   3. Enable **Agent Post** in Settings → Community Plugins.
-- **Option B — Manual from GitHub Releases**:
+- **Option C — Manual from GitHub Releases**:
   1. Download `main.js`, `manifest.json`, and `styles.css` from the latest [GitHub Release](https://github.com/Noir97/obsidian-agent-post/releases/latest).
   2. Copy them into `<YourVault>/.obsidian/plugins/agent-post/`.
   3. Enable **Agent Post** in Settings → Community Plugins.
-- **Option C — Build from Source**:
+- **Option D — Build from Source**:
   ```bash
-  npm install
+  npm ci
   npm run build
   ```
   Copy `main.js`, `manifest.json`, and `styles.css` into `<YourVault>/.obsidian/plugins/agent-post/`.
