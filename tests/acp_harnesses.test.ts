@@ -350,3 +350,20 @@ it("ACP automatically grants full mode only for the current session and denies r
     pool.disposeAll();
   }
 });
+
+it("starts AGY ACP with automatic permission and the Vault directory for both full-mode routes", async () => {
+  const { AgyAdapter } = await import("../src/adapters/agy");
+  const agy = new AgyAdapter(() => "");
+  try {
+    const base = { cwd: os.tmpdir(), vaultPath: os.tmpdir(), prompt: "test" };
+    for (const permissionMode of [DEFAULT_SETTINGS.defaultThreadPermission, DEFAULT_SETTINGS.inlineMentionPermission]) {
+      expect(agy["buildAcpArgs"]({ ...base, permissionMode })).toEqual([
+        "acp", "--stdio", "--dangerously-skip-permissions", "--add-dir", base.vaultPath,
+      ]);
+    }
+    expect(agy["buildAcpArgs"]({ ...base, permissionMode: "read-only" }))
+      .not.toContain("--dangerously-skip-permissions");
+  } finally {
+    agy.dispose();
+  }
+});

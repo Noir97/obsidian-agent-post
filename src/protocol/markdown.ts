@@ -592,8 +592,9 @@ export function scanTriggers(
  */
 export function extractPendingRelayRequests(
   replyText: string,
-  knownHandles?: Set<string>
-): Array<{ targets: string[]; prompt: string; destination?: string; rawLine: string }> {
+  knownHandles?: Set<string>,
+  roomMentions = false
+): Array<{ targets: string[]; prompt: string; destination?: string; rawLine: string; offset: number }> {
   const lines = replyText.split(/\r?\n/);
   let fence: string | null = null;
   const results: Array<{
@@ -601,9 +602,10 @@ export function extractPendingRelayRequests(
     prompt: string;
     destination?: string;
     rawLine: string;
+    offset: number;
   }> = [];
 
-  for (const line of lines) {
+  for (const [offset, line] of lines.entries()) {
     const s = line.trim();
     if (fence) {
       if (s.startsWith(fence) && !s.slice(fence.length).trim()) fence = null;
@@ -617,15 +619,21 @@ export function extractPendingRelayRequests(
     if (s.startsWith(">") || line.startsWith("    ") || line.startsWith("\t")) {
       continue;
     }
-    const m = UNCHECKED_INLINE_MENTION_RE.exec(line);
-    if (!m) continue;
-    const parsed = parseMentionAndPrompt(m[1], knownHandles);
+    if (PROCESSED_MARKER_RE.test(line)) continue;
+    const mention = UNCHECKED_INLINE_MENTION_RE.exec(line)?.[1] ??
+      (roomMentions && s.startsWith("@") ? s : undefined);
+    if (!mention) continue;
+    // A Room direct address can use a comma, e.g. "@Reviewer，请复核".
+    const request = roomMentions && s.startsWith("@")
+      ? mention.replace(/^(@[^,，]+)[,，]/, "$1:") : mention;
+    const parsed = parseMentionAndPrompt(request, knownHandles);
     if (!parsed) continue;
     results.push({
       targets: parsed.targets,
       prompt: parsed.prompt,
       destination: parsed.destination,
       rawLine: line,
+      offset,
     });
   }
   return results;
@@ -686,6 +694,8 @@ export function extractHeadingSection(
 ): string | null {
   const lines = markdown.split(/\r?\n/);
   const wanted = headingTitle.trim().toLowerCase();
+  const agentTurn = /^t\d{3,}\b/.test(wanted) &&
+    /^agent-(?:thread|room)$/.test(String(splitFrontmatter(markdown).data.type));
   let start = -1;
   let startLevel = 0;
   let fence: string | null = null;
@@ -706,11 +716,15 @@ export function extractHeadingSection(
     const level = hm[1].length;
     const title = hm[2].trim().toLowerCase();
     if (start === -1) {
-      if (title === wanted) {
+      const shortTurn = agentTurn && /^t\d{3,}$/.test(wanted) &&
+        title.startsWith(wanted + " · @") && !title.startsWith(wanted + " · @me ·");
+      if (title === wanted || shortTurn) {
         start = i;
         startLevel = level;
       }
-    } else if (level <= startLevel) {
+    } else if (agentTurn
+      ? DRAFT_HEADING_RE.test(s) || /^###\s+T\d{3,}\b/.test(s)
+      : level <= startLevel) {
       return lines.slice(start, i).join("\n").trim();
     }
   }

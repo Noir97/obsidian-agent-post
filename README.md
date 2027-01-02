@@ -142,7 +142,9 @@ When a Room is using a named agent, its private Thread shows the source Room. Se
   - [ ] @Reviewer Check concurrency edge cases in T014
   ```
   - Hidden comments also supported: `%% @Reviewer Give me a counterexample %%`
-  - Cross-agent auto-relay is controlled globally in **Settings → Auto-Relay** (default on, with built-in hop limit & cycle guard).
+  - **Settings → Auto-Relay** is on by default. A standalone `- [ ] @Reviewer Check this` delegates work. A completed review automatically wakes the sender with the reply body. Each handoff and return counts toward the hop limit (default 4). Turn it off to review and check delegations manually.
+  - Room members on the same runner work concurrently. In a Room reply, start a line with `@Reviewer Check this` to hand off to another participant. Avoid direct requests in examples unless you put them in a fenced code block or quote.
+  - References to Agent Post turn headings include the full turn body without the execution trace. Ordinary note references retain their configured length limits.
 
 ---
 

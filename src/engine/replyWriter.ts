@@ -8,7 +8,7 @@ import {
   ThreadStatus,
   VaultBridge,
 } from "../types";
-import { updateFrontmatter } from "../protocol/frontmatter";
+import { splitFrontmatter, updateFrontmatter } from "../protocol/frontmatter";
 import {
   appendAssistantTurn,
   appendTurnPair,
@@ -179,9 +179,10 @@ export class ReplyWriter {
 
     let savedHeading = "";
     await this.vault.process(sourcePath, (latest) => {
+      const seq = committedTurnSeq ?? splitFrontmatter(latest).data.next_turn_seq ?? 1;
       const committed = appendAssistantTurn({
         markdown: latest,
-        turnSeq: committedTurnSeq ?? 1,
+        turnSeq: seq,
         replyHandle: contact.handle,
         provider: contact.provider,
         replyText: result.replyText,
@@ -194,7 +195,9 @@ export class ReplyWriter {
         nextDefaultTarget: defaultNextTarget,
       });
       savedHeading = committed.assistantHeading;
-      return committed.updatedMarkdown;
+      return committedTurnSeq === undefined
+        ? updateFrontmatter(committed.updatedMarkdown, { next_turn_seq: seq + 1 })
+        : committed.updatedMarkdown;
     });
 
     // Keep the named contact's own Thread ID / fork metadata updated if newly created or forked

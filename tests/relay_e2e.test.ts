@@ -752,3 +752,84 @@ status: idle
     expect(finalDoc).toContain("- [ ] 发送给 @架构师");
   });
 });
+
+describe("0.8.1 bounded collaboration", () => {
+  async function fixture() {
+    const vault = new MemoryVault();
+    for (const handle of ["Alpha", "Beta", "Outside"]) {
+      await vault.create(handle + ".md", renderNewThreadDocument({
+        handle, provider: "codex", threadId: handle,
+      }));
+    }
+    const contacts = new ContactsRegistry();
+    await contacts.rebuildFromVault(vault);
+    return { vault, contacts };
+  }
+
+  it("returns a complete answer once, without traces, self-embeds or manual approval", async () => {
+    const { vault, contacts } = await fixture();
+    const body = "A".repeat(19000) + "\n## Findings\nFINAL-42";
+    const adapter = new MockAdapter("codex", (req) => {
+      if (req.threadId === "Beta") return "> [!note]- 执行轨迹\n> - secret-tool\n\n" + body;
+      return req.prompt.includes("FINAL-42") ? "resolved!" : "- [ ] @Beta please review";
+    });
+    const relay = new RelayEngine(vault, contacts, new ReceiptStore(), { codex: adapter }, () => DEFAULT_SETTINGS);
+    await vault.process("Alpha.md", (s) => s.replace("- [ ] 发送给", "go\n- [x] 发送给"));
+    await relay.processFile("Alpha.md");
+    expect(adapter.calls.map(r => r.threadId)).toEqual(["Alpha", "Beta", "Alpha"]);
+    expect(adapter.calls[2].prompt).toContain(body);
+    expect(adapter.calls[2].prompt).not.toContain("secret-tool");
+    const result = await vault.read("Alpha.md");
+    expect(result).toContain("resolved!");
+    expect(result).not.toContain("回传给");
+    expect(result).not.toContain("![[Alpha#");
+    expect(result).not.toContain("ap:running=");
+    expect(await relay.processFile("Alpha.md")).toBe(0);
+  });
+
+  it("starts both Room members before either finishes, preserves the draft, and limits handoff to peers", async () => {
+    const { vault, contacts } = await fixture();
+    const room = renderNewRoomDocument({ title: "Dev", participants: ["Alpha", "Beta"] });
+    await vault.create("Dev.md", room.replace("- [ ] 发送给", "start\n- [x] 发送给"));
+    const calls: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const adapter = new MockAdapter("codex", () => "");
+    adapter.sendTurn = async (req) => {
+      const n = calls.push(req.threadId!);
+      if (n <= 2) await gate;
+      const replyText = n === 1
+        ? "Alpha work\n@Beta，review my work\n@Outside ignore\n> @Beta quote\n```\n@Beta example\n```"
+        : n === 2 ? "Beta work" : n === 3 ? "Beta verdict" : "Alpha final";
+      return { threadId: req.threadId!, replyText, durationMs: 100, toolsUsed: [] };
+    };
+    const relay = new RelayEngine(vault, contacts, new ReceiptStore(), { codex: adapter }, () => DEFAULT_SETTINGS);
+    const pending = relay.processFile("Dev.md");
+    await new Promise(r => setTimeout(r, 10));
+    expect(relay.getActiveRuns()).toHaveLength(2);
+    await vault.process("Dev.md", (s) => s.replace("## @me\n", "## @me\nmy next draft\n"));
+    release();
+    await pending;
+    expect(calls).toEqual(["Alpha", "Beta", "Beta", "Alpha"]);
+    const doc = await vault.read("Dev.md");
+    for (const text of ["Alpha work", "Beta work", "Beta verdict", "Alpha final", "my next draft"]) {
+      expect(doc).toContain(text);
+    }
+    expect(await relay.processFile("Dev.md")).toBe(0);
+  });
+
+  it("keeps the end of a referenced agent turn, excludes the next turn and respects ordinary note budgets", async () => {
+    const { hydrateWikilinks } = await import("../src/engine/contextHydrator");
+    const { vault } = await fixture();
+    await vault.create("notes.md", "ordinary text");
+    await vault.create("agent.md", [
+      "---", "type: agent-thread", "---", "### T123 · @A", "%% ap:turn=123 %%", "",
+      "> [!note]- Execution trace", "> - secret-tool", "", "Conclusion", "## Details",
+      "x".repeat(20000), "last sentence", "### T124 · @B", "other turn",
+    ].join("\n"));
+    const refs = await hydrateWikilinks(vault, "[[notes]] ![[agent#T123 · @A]]", "user.md", 5, 10);
+    expect(refs[0].truncated).toBe(true);
+    expect(refs[1].content).toMatch(/^Conclusion[\s\S]*last sentence$/);
+    expect(refs[1].truncated).toBe(false);
+  });
+});

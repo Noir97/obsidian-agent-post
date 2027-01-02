@@ -94,7 +94,8 @@ export type TriggerKind =
   | "draft-gate"
   | "inline-checkbox"
   | "hidden-comment"
-  | "auto-relay";
+  | "auto-relay"
+  | "auto-return";
 
 export interface ParsedTrigger {
   kind: TriggerKind;

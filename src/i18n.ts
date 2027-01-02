@@ -269,7 +269,7 @@ const ZH = {
   "settings.syncIntervalName": "外部会话增量同步间隔（秒）",
   "settings.syncIntervalDesc": "定时从已绑定的外部会话拉取新消息追加到文档（0 表示关闭自动轮询）",
   "settings.autoRelayName": "跨 Agent 自动接力（全局）",
-  "settings.autoRelayDesc": "默认开启：当 Agent 在回复中委派其他 @Agent（- [ ] @Handle ...）时自动接力执行，内置防死循环保护；关闭则需手动勾选放行",
+  "settings.autoRelayDesc": "默认自动委派并回传结果。讨论室中以 @成员 开头的请求也会自动执行，受接力跳数限制。关闭后需手动勾选委派。",
 } as const;
 
 export type MessageKey = keyof typeof ZH;
@@ -528,7 +528,7 @@ const EN: Record<MessageKey, string> = {
   "settings.syncIntervalName": "External Thread Sync Interval (seconds)",
   "settings.syncIntervalDesc": "Periodically pulls new messages from bound external sessions (0 disables polling)",
   "settings.autoRelayName": "Auto Cross-Agent Relay (Global)",
-  "settings.autoRelayDesc": "Enabled by default: automatically relays `- [ ] @Handle ...` delegations with built-in loop protection; disable to require manual checkbox approval",
+  "settings.autoRelayDesc": "Automatically delegate and return results within the hop limit. Room replies starting a line with @Member and a request also trigger a handoff. Turn off for manual checkbox approval.",
 };
 
 export function setUiLocalePreference(pref: LocalePreference): void {

@@ -15,6 +15,10 @@ const MIME_BY_EXT: Record<string, string> = {
  * Pure VaultBridge-based context hydrator (zero Node imports — Mobile-safe).
  * Resolves `[[wikilinks]]`, `![[image.png]]`, standard Markdown images, and fork history excerpts.
  */
+export function stripExecutionTrace(text: string): string {
+  return text.replace(/^> *\[!note\]- *(?:执行轨迹|Execution trace)[^\n]*(?:\n>[^\n]*)*\n?/gim, "").trim();
+}
+
 export async function hydrateWikilinks(
   vault: VaultBridge,
   text: string,
@@ -27,22 +31,32 @@ export async function hydrateWikilinks(
   let totalChars = 0;
 
   for (const ref of refs) {
-    if (totalChars >= maxTotal) break;
+    const turnHeading = /^T\d{3,}\b/i.test(ref.heading ?? "");
+    if (!turnHeading && totalChars >= maxTotal) continue;
     const targetPath = await vault.resolveLinkPath(ref.path, sourcePath);
     if (!targetPath || targetPath === sourcePath) continue;
     if (!targetPath.endsWith(".md")) continue;
     if (!(await vault.exists(targetPath))) continue;
 
     let raw = await vault.read(targetPath);
+    const type = turnHeading ? splitFrontmatter(raw).data.type : undefined;
+    const turn = type === "agent-thread" || type === "agent-room";
+    if (!turn && totalChars >= maxTotal) continue;
     if (ref.heading) {
       const sec = extractHeadingSection(raw, ref.heading);
+      if (turnHeading && !sec) continue;
       if (sec) raw = sec;
+      if (turn) {
+        raw = stripExecutionTrace(raw)
+          .replace(/^### [^\n]+\r?\n(?:%% *ap:turn=[^\n]+%%\r?\n)?/, "")
+          .replace(/\n---\s*$/, "").trim();
+      }
     }
 
-    const budget = Math.min(maxPerNote, maxTotal - totalChars);
+    const budget = turn ? raw.length : Math.min(maxPerNote, maxTotal - totalChars);
     const truncated = raw.length > budget;
     const content = truncated ? raw.slice(0, budget) + "\n...(truncated)" : raw;
-    totalChars += content.length;
+    if (!turn) totalChars += content.length;
 
     hydrated.push({
       link: ref.raw,

@@ -39,6 +39,7 @@ import {
   evaluateHostOwnership,
 } from "../registry/device";
 import {
+  stripExecutionTrace,
   buildForkSeedExcerpt,
   extractImageAttachments,
   hydrateWikilinks,
@@ -447,11 +448,14 @@ export class RelayEngine implements RunQuery {
    */
   private async dispatchTrigger(
     sourcePath: string,
-    trigger: ParsedTrigger
+    trigger: ParsedTrigger,
+    chain = new Set<string>()
   ): Promise<boolean> {
     const settings = this.getSettings();
     const device = this.device();
-    if (device.role === "client") return false;
+    if (device.role === "client" || settings.paused) return false;
+    if ((trigger.kind === "auto-return" || trigger.kind === "auto-relay") &&
+        (!settings.autoRelayEnabled || trigger.hop > settings.defaultAutoRelayMaxHops)) return false;
 
     const { ownedTargets, skippedByHost } = await this.resolveOwnedTargets(trigger);
     if (ownedTargets.length === 0 && skippedByHost) {
@@ -569,31 +573,38 @@ export class RelayEngine implements RunQuery {
       const embedsToInsert: string[] = [];
       const autoRelaysToFollow: Array<{
         target: string;
+        origin: string;
+        body: string;
+        line?: string;
+        anchor?: string;
+        returning?: boolean;
         prompt: string;
         destination?: string;
         fromHandle: string;
         hop: number;
       }> = [];
       let anyWaitingApproval = false;
-      let lastError: string | null = null;
+      const errors: string[] = [];
 
-      for (let tIdx = 0; tIdx < ownedTargets.length; tIdx++) {
+      // Run independent Room sessions concurrently, never two aliases of one session.
+      let writes = Promise.resolve();
+      const execute = async (tIdx: number): Promise<void> => {
         const { rawTarget, backfillHost } = ownedTargets[tIdx];
         if (this.contacts.isConflicted(rawTarget)) {
-          lastError = `通讯录存在重名冲突 @${rawTarget}，请先修正重复的 handle 字段。`;
-          continue;
+          errors.push(`通讯录存在重名冲突 @${rawTarget}，请先修正重复的 handle 字段。`);
+          return;
         }
 
         const contact = this.contacts.resolve(rawTarget);
         if (!contact) {
-          lastError = `通讯录中未找到 @${rawTarget}。`;
-          continue;
+          errors.push(`通讯录中未找到 @${rawTarget}。`);
+          return;
         }
 
         const adapter = this.adapters[contact.provider];
         if (!adapter) {
-          lastError = `未注册平台适配器：${contact.provider}`;
-          continue;
+          errors.push(`未注册平台适配器：${contact.provider}`);
+          return;
         }
 
         const runKey =
@@ -802,8 +813,9 @@ export class RelayEngine implements RunQuery {
 
           // Evaluate cross-agent delegation lines `- [ ] @Peer ...`
           const pendingRelays = extractPendingRelayRequests(
-            result.replyText,
-            this.contacts.getKnownHandlesSet()
+            result.replyText.trim(),
+            this.contacts.getKnownHandlesSet(),
+            isSourceRoom && settings.autoRelayEnabled
           ).filter(
             (r) =>
               !r.targets.every(
@@ -819,8 +831,13 @@ export class RelayEngine implements RunQuery {
             )
           );
 
+          const body = stripExecutionTrace(result.replyText);
+          const origin = isSourceRoom ? sourcePath : contact.filePath || sourcePath;
+          const replyLines = result.replyText.trim().split(/\r?\n/);
           for (const pr of pendingRelays) {
             for (const nextTarget of pr.targets) {
+              if (this.contacts.resolve(nextTarget)?.handle === contact.handle) continue;
+              if (isSourceRoom && !allowList.has(nextTarget.toLowerCase())) continue;
               const nextHop = trigger.hop + 1;
               const canAutoRelay =
                 autoRelayEnabled &&
@@ -829,6 +846,8 @@ export class RelayEngine implements RunQuery {
               if (canAutoRelay) {
                 autoRelaysToFollow.push({
                   target: nextTarget,
+                  origin, body, line: pr.rawLine,
+                  anchor: replyLines.slice(0, pr.offset + 1).join("\n"),
                   prompt: pr.prompt,
                   destination: pr.destination,
                   fromHandle: `@${contact.handle}`,
@@ -840,6 +859,20 @@ export class RelayEngine implements RunQuery {
             }
           }
 
+          // Explicit replies to the sender already wake it. Never bounce an automatic return.
+          const sender = trigger.senderHandle.replace(/^@/, "");
+          const repliesToSender = pendingRelays.some((r) =>
+            r.targets.some((target) => target.toLowerCase() === sender.toLowerCase()));
+          if (trigger.kind === "auto-relay" && !repliesToSender &&
+              autoRelayEnabled && trigger.hop < maxHops && body) {
+            if (this.contacts.resolve(sender) && (!isSourceRoom || allowList.has(sender.toLowerCase()))) {
+              autoRelaysToFollow.push({
+                target: sender, fromHandle: "@" + contact.handle, origin: sourcePath,
+                returning: true, hop: trigger.hop + 1, body,
+                prompt: "请根据对方的完整回复继续处理原任务，并给出结论。",
+              });
+            }
+          }
           const isActive = this.vault.getActiveFilePath() === sourcePath;
           const finalDocStatus: ThreadStatus = anyWaitingApproval
             ? "waiting"
@@ -872,13 +905,18 @@ export class RelayEngine implements RunQuery {
           if (isSameThreadDoc) {
             await this.replyWriter.commitThreadReply(commitCtx);
             this.hooks.onDocumentCommitted?.(sourcePath, "reply");
-          } else if (isSourceRoom && trigger.kind === "draft-gate") {
-            await this.replyWriter.commitRoomReply(commitCtx);
+          } else if (isSourceRoom && (trigger.kind === "draft-gate" ||
+              trigger.kind === "auto-relay" || trigger.kind === "auto-return")) {
+            const write = writes.then(() => this.replyWriter.commitRoomReply({
+              ...commitCtx, finalDocStatus: anyWaitingApproval ? "waiting" : finalDocStatus,
+            }));
+            writes = write.then(() => undefined, () => undefined);
+            await write;
             this.hooks.onDocumentCommitted?.(sourcePath, "reply");
           } else {
             const { embedLine, wroteToDestination } =
               await this.replyWriter.commitInlineReply(commitCtx);
-            if (!wroteToDestination) {
+            if (!wroteToDestination && trigger.kind !== "auto-return") {
               embedsToInsert.push(embedLine);
             }
           }
@@ -895,12 +933,26 @@ export class RelayEngine implements RunQuery {
           }
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
-          lastError = `@${contact.handle} (${contact.provider}): ${msg}`;
+          errors.push(`@${contact.handle} (${contact.provider}): ${msg}`);
         } finally {
           this.runs.delete(runKey);
         }
+      };
+      if (isSourceRoom && ownedTargets.length > 1) {
+        const lanes = new Map<string, Promise<void>>();
+        ownedTargets.forEach(({ rawTarget }, i) => {
+          const c = this.contacts.resolve(rawTarget);
+          const key = c ? c.provider + ":" + (c.threadId || c.handle) : rawTarget;
+          if (!lanes.has(key)) lanes.set(key, execute(i));
+        });
+        await Promise.all(lanes.values());
+      } else {
+        for (let i = 0; i < ownedTargets.length; i++) await execute(i);
       }
 
+      const lastError = errors.join("\n");
+      const settledStatus = anyWaitingApproval ? "waiting"
+        : isSourceRoom && this.vault.getActiveFilePath() !== sourcePath ? "unread" : "idle";
       // Stamp inline/delegation source line & embed replies
       const isCrossAgentInThread =
         isSourceThread &&
@@ -915,8 +967,8 @@ export class RelayEngine implements RunQuery {
         (!isSourceThread && !isSourceRoom) ||
         isCrossAgentInThread
       ) {
-        if (embedsToInsert.length > 0) {
-          const relayBackHandle = isCrossAgentInThread
+        if (embedsToInsert.length > 0 && trigger.rawLine) {
+          const relayBackHandle = isCrossAgentInThread && trigger.kind !== "auto-relay"
             ? sourceOwnerHandle
             : undefined;
 
@@ -935,13 +987,13 @@ export class RelayEngine implements RunQuery {
             }
             if (isSourceThread || isSourceRoom) {
               next = updateFrontmatter(next, {
-                status: anyWaitingApproval ? "waiting" : "idle",
+                status: settledStatus,
                 updated: formatTimestamp(),
               });
             }
             return next;
           });
-        } else if (destSpec && !lastError) {
+        } else if (trigger.rawLine && (destSpec || isSourceRoom) && !lastError) {
           await this.vault.process(sourcePath, (latest) => {
             const idx = locateLineIndex(latest, trigger.lineIndex, trigger.rawLine);
             if (idx === -1) return latest;
@@ -956,7 +1008,7 @@ export class RelayEngine implements RunQuery {
             }
             if (isSourceThread || isSourceRoom) {
               next = updateFrontmatter(next, {
-                status: anyWaitingApproval ? "waiting" : "idle",
+                status: settledStatus,
                 updated: formatTimestamp(),
               });
             }
@@ -971,14 +1023,14 @@ export class RelayEngine implements RunQuery {
         receiptSettled = true;
         await this.vault.process(sourcePath, (latest) => {
           let next = latest;
-          if (committedTurnSeq !== undefined) {
+          if (committedTurnSeq !== undefined || !trigger.rawLine) {
             next = appendErrorBeforeDraftZone(
               latest,
               errMsg,
               defaultNextTarget
             );
           } else {
-            const idx = locateLineIndex(latest, trigger.lineIndex, trigger.rawLine);
+            const idx = trigger.rawLine ? locateLineIndex(latest, trigger.lineIndex, trigger.rawLine) : -1;
             next =
               idx !== -1
                 ? appendErrorAfterLine(
@@ -1014,65 +1066,49 @@ export class RelayEngine implements RunQuery {
       // Execute bounded automatic cross-agent relays if globally enabled.
       // Atomically claim the delegation line with `%% ap:running=<key> %%` while flipping `[ ] -> [x]`
       // so concurrent debounced vault scans never double-dispatch it as a separate `inline-checkbox`.
-      for (const autoRelay of autoRelaysToFollow) {
-        const relayReceiptKey = hashReceipt(
-          "auto-relay",
-          sourcePath,
-          autoRelay.fromHandle,
-          autoRelay.target,
-          autoRelay.hop,
-          autoRelay.prompt
-        );
+      const claimedLines = new Set<string>();
+      // Claim bottom-up so a previous claim or inserted embed cannot move an earlier line.
+      for (const autoRelay of autoRelaysToFollow.reverse()) {
+        if (!this.getSettings().autoRelayEnabled || this.getSettings().paused) break;
+        const kind = autoRelay.returning ? "auto-return" : "auto-relay";
+        const edge = hashReceipt(kind, autoRelay.fromHandle, autoRelay.target,
+          autoRelay.returning ? autoRelay.body : autoRelay.prompt, autoRelay.destination);
+        if (chain.has(edge)) continue;
+        chain.add(edge);
+        const relayReceiptKey = hashReceipt(trigger.receiptKey, edge);
         if (this.receipts.hasProcessedOrRunning(relayReceiptKey)) continue;
-
-        let claimedIdx = -1;
-        let claimedLine = "";
-        let alreadyClaimedInDoc = false;
-        let latestContent = "";
-        await this.vault.process(sourcePath, (doc) => {
-          latestContent = doc;
-          const ls = doc.split(/\r?\n/);
-          const prefix = autoRelay.prompt.slice(
-            0,
-            Math.min(20, autoRelay.prompt.length)
-          );
-          const idx = ls.findIndex(
-            (ln) =>
-              ln.includes(`@${autoRelay.target}`) &&
-              ln.includes(prefix) &&
-              /^\s*[-*]\s+\[ \]/.test(ln)
-          );
-          if (idx === -1) return doc;
-          if (/%%\s*ap:(?:done|sent|running|error)=/.test(ls[idx])) {
-            alreadyClaimedInDoc = true;
-            return doc;
-          }
-          claimedIdx = idx;
-          claimedLine = `${ls[idx].replace(/\[ \]/, "[x]")} %% ap:running=${relayReceiptKey} %%`;
-          ls[idx] = claimedLine;
-          latestContent = ls.join("\n");
-          return latestContent;
-        });
-
-        if (alreadyClaimedInDoc) continue;
-
         const nextTrigger: ParsedTrigger = {
-          kind: "auto-relay",
-          lineIndex:
-            claimedIdx !== -1
-              ? claimedIdx
-              : latestContent.split(/\r?\n/).length - 1,
-          rawLine: claimedLine,
-          targets: [autoRelay.target],
-          prompt: autoRelay.prompt,
-          destination: autoRelay.destination,
-          contextSnippet: latestContent.slice(-1600),
+          kind, lineIndex: -1, rawLine: "",
+          targets: [autoRelay.target], prompt: autoRelay.prompt,
+          destination: autoRelay.destination, contextSnippet: autoRelay.body,
           currentHeading: `Relay Hop ${autoRelay.hop}`,
-          senderHandle: autoRelay.fromHandle,
-          hop: autoRelay.hop,
-          receiptKey: relayReceiptKey,
+          senderHandle: autoRelay.fromHandle, hop: autoRelay.hop, receiptKey: relayReceiptKey,
         };
-        await this.dispatchTrigger(sourcePath, nextTrigger);
+        if (!(await this.resolveOwnedTargets(nextTrigger)).ownedTargets.length) continue;
+        const raw = autoRelay.line?.trim();
+        const lineKey = hashReceipt(autoRelay.origin, autoRelay.fromHandle, autoRelay.anchor);
+        if (raw && !raw.startsWith("@") && !claimedLines.has(lineKey)) {
+          // Claim only the matching line in the just-written reply, never a draft or example.
+          await this.vault.process(autoRelay.origin, (doc) => {
+            const lines = doc.split(/\r?\n/);
+            const end = findDraftZone(doc)?.separatorLine ?? lines.length;
+            const prefix = lines.slice(0, end).join("\n");
+            const anchor = autoRelay.anchor;
+            if (!anchor) return doc;
+            const start = prefix.lastIndexOf(anchor);
+            if (start < 0 || (start && prefix[start - 1] !== "\n")) return doc;
+            const idx = prefix.slice(0, start + anchor.length).split("\n").length - 1;
+            if (lines[idx]?.trim() !== raw) return doc;
+            nextTrigger.lineIndex = idx;
+            nextTrigger.rawLine = lines[idx].replace(/\[ \]/, "[x]") +
+              ` %% ap:running=${relayReceiptKey} %%`;
+            lines[idx] = nextTrigger.rawLine;
+            return lines.join("\n");
+          });
+          if (!nextTrigger.rawLine) continue;
+          claimedLines.add(lineKey);
+        }
+        await this.dispatchTrigger(autoRelay.origin, nextTrigger, chain);
       }
 
       return true;
