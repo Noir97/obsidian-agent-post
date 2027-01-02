@@ -147,6 +147,8 @@ export interface ExternalTurn {
   text: string;
   timestamp?: string;
   toolsSummary?: string[];
+  /** True when the raw user prompt carried an Agent Post Multi-Agent Room envelope (preserved before stripping). */
+  fromRoom?: boolean;
 }
 
 export interface RuntimeStatus {
@@ -329,7 +331,8 @@ export const DEFAULT_SETTINGS: AgentPostSettings = {
   externalSyncIntervalSec: 120,
   paused: false,
   autoRelayEnabled: true,
-  defaultAutoRelayMaxHops: 4,
+  /** 0 = unlimited hops (stops naturally when neither side @-mentions the other); positive N = hard hop cap */
+  defaultAutoRelayMaxHops: 0,
   pinRootFolderTop: true,
   autoCollapseKeepTurns: 6,
   uiLanguage: "auto",

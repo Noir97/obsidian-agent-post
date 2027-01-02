@@ -11,6 +11,8 @@ import {
 } from "../types";
 import { splitFrontmatter, updateFrontmatter } from "../protocol/frontmatter";
 import {
+  extractExplicitRoomMentions,
+  extractHandles,
   extractPendingRelayRequests,
   findDraftZone,
   hashReceipt,
@@ -29,6 +31,7 @@ import {
   buildAgentEnvelope,
   computeEnvelopeBootstrapHash,
   EnvelopeMode,
+  isSilentRoomReply,
 } from "../protocol/envelope";
 import { getProviderModel } from "../protocol/providers";
 import { ContactsRegistry } from "../registry/contacts";
@@ -42,6 +45,7 @@ import {
   stripExecutionTrace,
   buildForkSeedExcerpt,
   extractImageAttachments,
+  extractMissedRoomContext,
   hydrateWikilinks,
 } from "./contextHydrator";
 import { InboxNoticeInput, InboxService } from "./inboxService";
@@ -115,6 +119,10 @@ export class RelayEngine implements RunQuery {
     return this.runs.getActiveRunAffectingFile(filePath);
   }
 
+  getActiveRunsAffectingFile(filePath: string): ActiveRunState[] {
+    return this.runs.getActiveRunsAffectingFile(filePath);
+  }
+
   isTargetBusy(filePath: string, threadId?: string): boolean {
     return this.runs.isTargetBusy(filePath, threadId);
   }
@@ -140,6 +148,7 @@ export class RelayEngine implements RunQuery {
     rawText: string,
     commitDraft?: {
       nextDefaultTarget: string;
+      expectedGateTarget?: string;
       receiptKey?: string;
       senderHandle?: string;
       expectedRun?: ActiveRunState;
@@ -150,7 +159,9 @@ export class RelayEngine implements RunQuery {
       return { ok: false, error: "纠偏内容不能为空" };
     }
 
-    const run = this.runs.getActiveRunAffectingFile(filePath);
+    const run = commitDraft?.expectedRun
+      ? this.runs.get(commitDraft.expectedRun.receiptKey)
+      : this.runs.getActiveRunAffectingFile(filePath);
     if (!run || (commitDraft?.expectedRun && commitDraft.expectedRun !== run)) {
       return { ok: false, error: "当前文档没有正在运行的 Agent 任务" };
     }
@@ -234,10 +245,15 @@ export class RelayEngine implements RunQuery {
       if (commitDraft) {
         await this.vault.process(filePath, (latest) => {
           const liveDraft = findDraftZone(latest);
+          const expectedGate =
+            commitDraft.expectedGateTarget ?? commitDraft.nextDefaultTarget;
+          const liveGate = liveDraft
+            ? liveDraft.targets.map((h) => "@" + h).join(" ")
+            : "";
           const shouldResetDraft = Boolean(
             liveDraft &&
               liveDraft.checked &&
-              liveDraft.targets.map((h) => "@" + h).join(" ") === commitDraft.nextDefaultTarget &&
+              liveGate === expectedGate &&
               liveDraft.draftText.trim() === text.trim()
           );
           return commitSteerTurnAndResetDraft({
@@ -294,17 +310,23 @@ export class RelayEngine implements RunQuery {
       if (this.receipts.hasProcessedOrRunning(trigger.receiptKey)) continue;
 
       // Route confirmed bottom `## @me` drafts on an active file straight to mid-turn Steering
-      const activeRun = this.runs.getActiveRunAffectingFile(filePath);
-      if (
-        activeRun &&
-        trigger.kind === "draft-gate" &&
-        trigger.targets.some(
-          (tgt) => tgt.toLowerCase() === activeRun.targetHandle.toLowerCase()
-        )
-      ) {
-        const steered = await this.dispatchDraftSteer(filePath, trigger, activeRun);
-        if (steered) dispatched++;
-        continue;
+      // Match across ALL active runs for `filePath` so steering the 2nd concurrent Room member works cleanly!
+      if (trigger.kind === "draft-gate") {
+        const activeRuns = this.runs.getActiveRunsAffectingFile(filePath);
+        const matchingRun = activeRuns.find((run) =>
+          trigger.targets.some(
+            (tgt) => tgt.toLowerCase() === run.targetHandle.toLowerCase()
+          )
+        );
+        if (matchingRun) {
+          const steered = await this.dispatchDraftSteer(
+            filePath,
+            trigger,
+            matchingRun
+          );
+          if (steered) dispatched++;
+          continue;
+        }
       }
 
       const ok = await this.dispatchTrigger(filePath, trigger);
@@ -345,10 +367,17 @@ export class RelayEngine implements RunQuery {
     if (!claimed) return false;
 
     try {
-      const nextTarget = trigger.targets.map((tgt) => `@${tgt}`).join(" ");
+      // Preserve the actual bottom gate targets on disk (e.g. `@Alpha @Beta @Gamma` in a Room)
+      // even when `trigger.targets` was narrowed by an explicit `@Alpha` mention in the draft body.
+      const gateHandles = trigger.rawLine ? extractHandles(trigger.rawLine) : [];
+      const gateTarget =
+        gateHandles.length > 0
+          ? gateHandles.map((h) => `@${h}`).join(" ")
+          : trigger.targets.map((tgt) => `@${tgt}`).join(" ");
       const res = await this.steerFile(filePath, trigger.prompt, {
         expectedRun,
-        nextDefaultTarget: nextTarget,
+        nextDefaultTarget: gateTarget,
+        expectedGateTarget: gateTarget,
         receiptKey: trigger.receiptKey,
         senderHandle: trigger.senderHandle,
       });
@@ -454,8 +483,16 @@ export class RelayEngine implements RunQuery {
     const settings = this.getSettings();
     const device = this.device();
     if (device.role === "client" || settings.paused) return false;
-    if ((trigger.kind === "auto-return" || trigger.kind === "auto-relay") &&
-        (!settings.autoRelayEnabled || trigger.hop > settings.defaultAutoRelayMaxHops)) return false;
+    const configuredMaxHops = settings.defaultAutoRelayMaxHops;
+    const hasConfiguredHopLimit =
+      Number.isFinite(configuredMaxHops) && configuredMaxHops > 0;
+    if (
+      (trigger.kind === "auto-return" || trigger.kind === "auto-relay") &&
+      (!settings.autoRelayEnabled ||
+        (hasConfiguredHopLimit && trigger.hop > configuredMaxHops))
+    ) {
+      return false;
+    }
 
     const { ownedTargets, skippedByHost } = await this.resolveOwnedTargets(trigger);
     if (ownedTargets.length === 0 && skippedByHost) {
@@ -584,7 +621,17 @@ export class RelayEngine implements RunQuery {
         hop: number;
       }> = [];
       let anyWaitingApproval = false;
+      let spokenRoomReplies = 0;
+      let silentRoomReplies = 0;
       const errors: string[] = [];
+
+      const explicitRoomMentions =
+        isSourceRoom && trigger.kind === "draft-gate"
+          ? extractExplicitRoomMentions(
+              trigger.prompt,
+              ownedTargets.map((o) => o.rawTarget)
+            )
+          : { targets: [], isBroadcastAll: false };
 
       // Run independent Room sessions concurrently, never two aliases of one session.
       let writes = Promise.resolve();
@@ -684,10 +731,39 @@ export class RelayEngine implements RunQuery {
               ? sourceMeta.participants.map((p) => String(p))
               : undefined;
 
+          const allowSilent =
+            isSourceRoom &&
+            trigger.kind === "draft-gate" &&
+            ownedTargets.length > 1 &&
+            (explicitRoomMentions.isBroadcastAll ||
+              !explicitRoomMentions.targets.some(
+                (h) => h.toLowerCase() === contact.handle.toLowerCase()
+              ));
+
+          const roomTriggerReason = isSourceRoom
+            ? trigger.kind === "auto-return"
+              ? ("auto-return" as const)
+              : trigger.kind === "auto-relay"
+                ? ("peer-delegation" as const)
+                : allowSilent
+                  ? ("broadcast" as const)
+                  : ("direct-mention" as const)
+            : undefined;
+
+          const roomMissedContext = isSourceRoom
+            ? extractMissedRoomContext(
+                await this.vault.read(sourcePath),
+                contact.handle,
+                committedTurnSeq,
+                { excludeBody: trigger.contextSnippet }
+              ) || undefined
+            : undefined;
+
           const envelope = buildAgentEnvelope({
             userPrompt: trigger.prompt,
             senderHandle: trigger.senderHandle,
             targetHandle: contact.handle,
+            targetRole: contact.description || undefined,
             sourcePath,
             currentHeading: trigger.currentHeading,
             contextSnippet: trigger.contextSnippet,
@@ -696,6 +772,9 @@ export class RelayEngine implements RunQuery {
             isInlineMention: isInlineOrDelegation,
             mode: envelopeMode,
             roomParticipants,
+            roomTriggerReason,
+            roomMissedContext,
+            allowSilent,
             hop: trigger.hop,
             maxHops: settings.defaultAutoRelayMaxHops,
             forkSeedContext,
@@ -761,6 +840,7 @@ export class RelayEngine implements RunQuery {
               userPrompt: trigger.prompt,
               senderHandle: trigger.senderHandle,
               targetHandle: contact.handle,
+              targetRole: contact.description || undefined,
               sourcePath,
               currentHeading: trigger.currentHeading,
               contextSnippet: trigger.contextSnippet,
@@ -769,6 +849,9 @@ export class RelayEngine implements RunQuery {
               isInlineMention: isInlineOrDelegation,
               mode: isSameThreadDoc ? "bootstrap" : envelopeMode,
               roomParticipants,
+              roomTriggerReason,
+              roomMissedContext,
+              allowSilent,
               hop: trigger.hop,
               maxHops: settings.defaultAutoRelayMaxHops,
               forkSeedContext: retrySeed,
@@ -804,6 +887,37 @@ export class RelayEngine implements RunQuery {
             };
           }
 
+          // Honor explicit `[AP_SILENT]` opt-out on Room broadcasts:
+          // skip visible reply / Inbox notice / auto-relay, record a hidden read watermark instead.
+          if (isSourceRoom && allowSilent && isSilentRoomReply(result.replyText)) {
+            silentRoomReplies++;
+            const silentWrite = writes.then(() =>
+              this.replyWriter.commitRoomSilentRead({
+                sourcePath,
+                contact,
+                result,
+                turnSeq: committedTurnSeq,
+                defaultNextTarget,
+              })
+            );
+            writes = silentWrite.then(
+              () => undefined,
+              () => undefined
+            );
+            await silentWrite;
+
+            const refreshedPath =
+              !contact.isBuiltin && contact.filePath ? contact.filePath : sourcePath;
+            if (await this.vault.exists(refreshedPath)) {
+              this.contacts.upsertFromDocument(
+                refreshedPath,
+                await this.vault.read(refreshedPath)
+              );
+              this.hooks.onRegistryUpdated?.();
+            }
+            return;
+          }
+
           const hydratedPaths = [
             ...hydratedNotes.map(
               (n) => `${n.filePath}${n.heading ? `#${n.heading}` : ""}`
@@ -825,6 +939,7 @@ export class RelayEngine implements RunQuery {
 
           const autoRelayEnabled = settings.autoRelayEnabled !== false;
           const maxHops = settings.defaultAutoRelayMaxHops;
+          const hasHopLimit = Number.isFinite(maxHops) && maxHops > 0;
           const allowList = new Set(
             (Array.isArray(sourceMeta.participants) ? sourceMeta.participants : []).map(
               (h) => String(h).toLowerCase()
@@ -834,14 +949,16 @@ export class RelayEngine implements RunQuery {
           const body = stripExecutionTrace(result.replyText);
           const origin = isSourceRoom ? sourcePath : contact.filePath || sourcePath;
           const replyLines = result.replyText.trim().split(/\r?\n/);
+          let hasDownstreamDelegation = false;
           for (const pr of pendingRelays) {
             for (const nextTarget of pr.targets) {
               if (this.contacts.resolve(nextTarget)?.handle === contact.handle) continue;
               if (isSourceRoom && !allowList.has(nextTarget.toLowerCase())) continue;
+              hasDownstreamDelegation = true;
               const nextHop = trigger.hop + 1;
               const canAutoRelay =
                 autoRelayEnabled &&
-                nextHop <= maxHops &&
+                (!hasHopLimit || nextHop <= maxHops) &&
                 (allowList.size === 0 || allowList.has(nextTarget.toLowerCase()));
               if (canAutoRelay) {
                 autoRelaysToFollow.push({
@@ -859,12 +976,11 @@ export class RelayEngine implements RunQuery {
             }
           }
 
-          // Explicit replies to the sender already wake it. Never bounce an automatic return.
+          // Only auto-return to the sender when this Agent did NOT hand off to any downstream peer
+          // (matches prompt semantics: "reply auto-returns unless you hand off elsewhere").
           const sender = trigger.senderHandle.replace(/^@/, "");
-          const repliesToSender = pendingRelays.some((r) =>
-            r.targets.some((target) => target.toLowerCase() === sender.toLowerCase()));
-          if (trigger.kind === "auto-relay" && !repliesToSender &&
-              autoRelayEnabled && trigger.hop < maxHops && body) {
+          if (trigger.kind === "auto-relay" && !hasDownstreamDelegation &&
+              autoRelayEnabled && (!hasHopLimit || trigger.hop < maxHops) && body) {
             if (this.contacts.resolve(sender) && (!isSourceRoom || allowList.has(sender.toLowerCase()))) {
               autoRelaysToFollow.push({
                 target: sender, fromHandle: "@" + contact.handle, origin: sourcePath,
@@ -907,6 +1023,7 @@ export class RelayEngine implements RunQuery {
             this.hooks.onDocumentCommitted?.(sourcePath, "reply");
           } else if (isSourceRoom && (trigger.kind === "draft-gate" ||
               trigger.kind === "auto-relay" || trigger.kind === "auto-return")) {
+            spokenRoomReplies++;
             const write = writes.then(() => this.replyWriter.commitRoomReply({
               ...commitCtx, finalDocStatus: anyWaitingApproval ? "waiting" : finalDocStatus,
             }));
@@ -948,6 +1065,22 @@ export class RelayEngine implements RunQuery {
         await Promise.all(lanes.values());
       } else {
         for (let i = 0; i < ownedTargets.length; i++) await execute(i);
+      }
+
+      // If every Room participant chose `[AP_SILENT]` with zero errors, settle status back to `idle`
+      // so the Room never remains stuck in `status: running`.
+      if (
+        isSourceRoom &&
+        silentRoomReplies > 0 &&
+        spokenRoomReplies === 0 &&
+        errors.length === 0
+      ) {
+        await this.vault.process(sourcePath, (latest) =>
+          updateFrontmatter(latest, {
+            status: "idle",
+            updated: formatTimestamp(),
+          })
+        );
       }
 
       const lastError = errors.join("\n");
@@ -1067,15 +1200,39 @@ export class RelayEngine implements RunQuery {
       // Atomically claim the delegation line with `%% ap:running=<key> %%` while flipping `[ ] -> [x]`
       // so concurrent debounced vault scans never double-dispatch it as a separate `inline-checkbox`.
       const claimedLines = new Set<string>();
+      const seenInTurn = new Set<string>();
       // Claim bottom-up so a previous claim or inserted embed cannot move an earlier line.
       for (const autoRelay of autoRelaysToFollow.reverse()) {
         if (!this.getSettings().autoRelayEnabled || this.getSettings().paused) break;
         const kind = autoRelay.returning ? "auto-return" : "auto-relay";
-        const edge = hashReceipt(kind, autoRelay.fromHandle, autoRelay.target,
-          autoRelay.returning ? autoRelay.body : autoRelay.prompt, autoRelay.destination);
-        if (chain.has(edge)) continue;
-        chain.add(edge);
-        const relayReceiptKey = hashReceipt(trigger.receiptKey, edge);
+        const turnDedupe = hashReceipt(
+          kind,
+          autoRelay.fromHandle,
+          autoRelay.target,
+          autoRelay.prompt,
+          autoRelay.destination
+        );
+        if (seenInTurn.has(turnDedupe)) continue;
+        seenInTurn.add(turnDedupe);
+
+        // Cross-round loop guard includes the full reply body so a legitimate 2nd round
+        // with the same short prompt (e.g. `@Reviewer 请复审` after fixing bugs) ALWAYS runs,
+        // while a zero-progress identical ping-pong still halts cleanly.
+        const loopSig = hashReceipt(
+          kind,
+          autoRelay.fromHandle,
+          autoRelay.target,
+          autoRelay.body,
+          autoRelay.prompt,
+          autoRelay.destination
+        );
+        if (chain.has(loopSig)) continue;
+        chain.add(loopSig);
+        const relayReceiptKey = hashReceipt(
+          trigger.receiptKey,
+          autoRelay.hop,
+          loopSig
+        );
         if (this.receipts.hasProcessedOrRunning(relayReceiptKey)) continue;
         const nextTrigger: ParsedTrigger = {
           kind, lineIndex: -1, rawLine: "",

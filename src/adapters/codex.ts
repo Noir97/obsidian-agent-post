@@ -26,7 +26,7 @@ import {
   readJsonlTailLines,
   sliceExternalTurns,
 } from "./shared/adapterUtils";
-import { stripEnvelopePrefix } from "../protocol/envelope";
+import { isRoomEnvelope, stripEnvelopePrefix } from "../protocol/envelope";
 import { formatTimestamp } from "../protocol/formatter";
 
 interface CodexJsonRpcMessage {
@@ -216,6 +216,7 @@ export class CodexAdapter implements AgentAdapter {
         role,
         text: cleaned,
         timestamp,
+        ...(role === "user" && isRoomEnvelope(fullText) ? { fromRoom: true } : {}),
       });
     }
 

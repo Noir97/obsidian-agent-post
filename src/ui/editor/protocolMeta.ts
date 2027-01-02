@@ -109,7 +109,7 @@ function changesMayAffectMeta(
 function buildHiddenProtocolMetaDecorations(
   state: EditorState,
   livePreviewField?: StateField<boolean>,
-  collapsedRange?: { from: number; to: number } | null
+  collapsedRanges?: Array<{ from: number; to: number }>
 ): DecorationSet {
   const isLivePreview =
     livePreviewField !== undefined
@@ -124,11 +124,10 @@ function buildHiddenProtocolMetaDecorations(
 
   for (let ln = 1; ln <= doc.lines; ln++) {
     const line = doc.line(ln);
-    // Skip lines already covered by collapsed older-turns block replace
+    // Skip lines already covered by collapsed history or synced-turn block replace
     if (
-      collapsedRange &&
-      line.from >= collapsedRange.from &&
-      line.to <= collapsedRange.to
+      collapsedRanges &&
+      collapsedRanges.some((r) => line.from >= r.from && line.to <= r.to)
     ) {
       continue;
     }
@@ -158,6 +157,19 @@ function buildHiddenProtocolMetaDecorations(
   return builder.finish();
 }
 
+function sameRanges(
+  a: Array<{ from: number; to: number }> | undefined,
+  b: Array<{ from: number; to: number }> | undefined
+): boolean {
+  const lenA = a?.length ?? 0;
+  const lenB = b?.length ?? 0;
+  if (lenA !== lenB) return false;
+  for (let i = 0; i < lenA; i++) {
+    if (a![i].from !== b![i].from || a![i].to !== b![i].to) return false;
+  }
+  return true;
+}
+
 export function createHiddenProtocolMetaField(
   livePreviewField?: StateField<boolean>,
   turnFoldField?: StateField<TurnFoldFieldState>
@@ -165,20 +177,18 @@ export function createHiddenProtocolMetaField(
   return StateField.define<DecorationSet>({
     create(state) {
       const collapsed = turnFoldField
-        ? state.field(turnFoldField, false)?.collapsedRange ?? null
-        : null;
+        ? state.field(turnFoldField, false)?.collapsedRanges ?? []
+        : [];
       return buildHiddenProtocolMetaDecorations(state, livePreviewField, collapsed);
     },
     update(decorations, tr) {
       const prevCollapsed = turnFoldField
-        ? tr.startState.field(turnFoldField, false)?.collapsedRange ?? null
-        : null;
+        ? tr.startState.field(turnFoldField, false)?.collapsedRanges ?? []
+        : [];
       const nextCollapsed = turnFoldField
-        ? tr.state.field(turnFoldField, false)?.collapsedRange ?? null
-        : null;
-      const foldChanged =
-        prevCollapsed?.from !== nextCollapsed?.from ||
-        prevCollapsed?.to !== nextCollapsed?.to;
+        ? tr.state.field(turnFoldField, false)?.collapsedRanges ?? []
+        : [];
+      const foldChanged = !sameRanges(prevCollapsed, nextCollapsed);
       const lpChanged =
         livePreviewField !== undefined &&
         tr.startState.field(livePreviewField, false) !==

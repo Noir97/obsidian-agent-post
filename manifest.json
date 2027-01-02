@@ -1,7 +1,7 @@
 {
   "id": "agent-post",
   "name": "Agent Post",
-  "version": "0.8.2",
+  "version": "0.8.3",
   "minAppVersion": "1.9.0",
   "description": "Turn Codex, Antigravity, Claude Code, WorkBuddy, OpenCode, dsh and custom ACP sessions into named @agents and append-only Markdown files with checkbox-gated messaging and mobile remote control.",
   "author": "Daniel Wang",

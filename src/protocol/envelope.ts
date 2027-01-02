@@ -23,10 +23,51 @@ export interface EnvelopeInput {
   mode?: EnvelopeMode;
   /** Limits Peer Agents roster to these handles (used in Multi-Agent Rooms). */
   roomParticipants?: string[];
+  /** Target Agent's own role/description (helps role clarity inside Multi-Agent Rooms). */
+  targetRole?: string;
+  /** Why this Room turn was triggered, so Agents know whether to hand off, auto-return, or stay silent. */
+  roomTriggerReason?:
+    | "direct-mention"
+    | "broadcast"
+    | "peer-delegation"
+    | "auto-return";
+  /** Missed Room conversation turns since this Agent's last participation (Lazy Catch-up + sibling visibility). */
+  roomMissedContext?: string;
+  /** Grants explicit `[AP_SILENT]` opt-out on unaddressed Room broadcasts. */
+  allowSilent?: boolean;
   hop?: number;
   maxHops?: number;
   forkSeedContext?: string;
   artifactsDir?: string;
+}
+
+const SILENT_ROOM_REPLY_RE = /^(?:\[AP_SILENT\]|\[SILENT\]|NO_REPLY)$/i;
+
+/**
+ * Returns true when a Room participant intentionally opted to stay silent
+ * by outputting ONLY the silent sentinel token (never matching normal replies that discuss it).
+ */
+export function isSilentRoomReply(text: string): boolean {
+  const clean = text.trim().replace(/^[`"'*_]+|[`"'*_]+$/g, "").trim();
+  return SILENT_ROOM_REPLY_RE.test(clean);
+}
+
+/**
+ * Detects whether a raw prompt (before `stripEnvelopePrefix`) originated from an
+ * Agent Post Multi-Agent Room envelope, so external sync adapters preserve Room origin
+ * for accurate `[AP_SILENT]` pair filtering.
+ */
+export function isRoomEnvelope(rawText: string): boolean {
+  const trimmed = rawText.trim();
+  if (!trimmed.startsWith("[Obsidian Agent Post]")) return false;
+  return (
+    /(?:^|\n)Channel:\s*Room(?:\s|$)/i.test(trimmed) ||
+    trimmed.includes("[Room Silence Option]") ||
+    trimmed.includes("Room Peers:") ||
+    trimmed.includes("Room Peers (") ||
+    trimmed.includes("Room Collaboration Rules:") ||
+    trimmed.includes("[Missed Room Conversation")
+  );
 }
 
 /**
@@ -73,10 +114,26 @@ export function buildAgentEnvelope(input: EnvelopeInput): string {
     sections.push(rules.join(" "));
   } else {
     // `room` or `inline`
+    const roleSuffix =
+      mode === "room" && input.targetRole?.trim()
+        ? ` (${input.targetRole.trim()})`
+        : "";
     const metaLines = [
       `[Obsidian Agent Post]`,
-      `Sender: ${input.senderHandle} | Recipient: @${input.targetHandle}`,
+      ...(mode === "room" ? [`Channel: Room`] : []),
+      `Sender: ${input.senderHandle} | Recipient: @${input.targetHandle}${roleSuffix}`,
     ];
+    if (mode === "room" && input.roomTriggerReason) {
+      const triggerLabel =
+        input.roomTriggerReason === "direct-mention"
+          ? "Direct @mention"
+          : input.roomTriggerReason === "broadcast"
+            ? "Room broadcast (all members)"
+            : input.roomTriggerReason === "peer-delegation"
+              ? `Peer delegation from ${input.senderHandle} (reply auto-returns to ${input.senderHandle} unless you hand off elsewhere)`
+              : `Automatic return from ${input.senderHandle} (finish or hand off only if more work is needed)`;
+      metaLines.push(`Trigger: ${triggerLabel}`);
+    }
     if (mode === "inline" && input.sourcePath) {
       metaLines.push(
         `Source Note: ${input.sourcePath}${
@@ -87,7 +144,11 @@ export function buildAgentEnvelope(input: EnvelopeInput): string {
       );
     }
     if (input.hop && input.hop > 0) {
-      metaLines.push(`Relay Hop: ${input.hop}/${input.maxHops ?? 4}`);
+      metaLines.push(
+        input.maxHops && input.maxHops > 0
+          ? `Relay Hop: ${input.hop}/${input.maxHops}`
+          : `Relay Hop: ${input.hop}`
+      );
     }
     sections.push(metaLines.join("\n"));
 
@@ -105,15 +166,30 @@ export function buildAgentEnvelope(input: EnvelopeInput): string {
       if (peers.length > 0) {
         sections.push(
           [
-            `Room Peers (delegate only if needed via standalone \`- [ ] @Handle request\`):`,
+            `Room Peers:`,
             ...peers.map(
               (p) =>
                 `- @${p.handle} (${p.provider})${p.description ? `: ${p.description}` : ""}`
             ),
+            `Room Collaboration Rules:`,
+            `- Hand off work to a peer by starting a standalone line with \`@Handle <request>\` (or \`- [ ] @Handle <request>\`). Mid-sentence \`@Handle\` references will NOT wake them.`,
+            `- On peer delegation, your reply automatically returns to the requester if you don't hand off elsewhere — avoid redundant \`@requester\` pings unless assigning a specific follow-up action.`,
+            `- When your task is complete and no peer action is needed, simply omit any line-leading \`@Handle\` to end the chain naturally (no filler acknowledgements).`,
           ].join("\n")
         );
       }
+      if (input.allowSilent) {
+        sections.push(
+          `[Room Silence Option] This Room message did not individually @-mention you. If it is unrelated to your role and you have nothing substantive to add, reply with \`[AP_SILENT]\` alone (no filler acknowledgement, no tool calls).`
+        );
+      }
     }
+  }
+
+  if (input.roomMissedContext && input.roomMissedContext.trim()) {
+    sections.push(
+      `[Missed Room Conversation — recent messages in this Room since your last turn (reference context only)]\n${input.roomMissedContext.trim()}`
+    );
   }
 
   if (input.forkSeedContext) {

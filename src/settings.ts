@@ -515,6 +515,22 @@ export class AgentPostSettingTab extends PluginSettingTab {
           })
       );
 
+    new Setting(containerEl)
+      .setName(t("settings.maxHopsName"))
+      .setDesc(t("settings.maxHopsDesc"))
+      .addText((input) =>
+        input
+          .setPlaceholder("0")
+          .setValue(String(this.plugin.settings.defaultAutoRelayMaxHops ?? 0))
+          .onChange(async (val) => {
+            const n = Number(val.trim());
+            if (!Number.isNaN(n) && n >= 0) {
+              this.plugin.settings.defaultAutoRelayMaxHops = Math.floor(n);
+              await this.plugin.saveSettings();
+            }
+          })
+      );
+
     if (!isMobile) {
       new Setting(containerEl)
         .setName(t("settings.syncIntervalName"))

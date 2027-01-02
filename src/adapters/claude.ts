@@ -25,7 +25,7 @@ import {
   sniffImageMime,
 } from "./shared/adapterUtils";
 import { runStreamJsonTurn } from "./shared/streamJsonRunner";
-import { stripEnvelopePrefix } from "../protocol/envelope";
+import { isRoomEnvelope, stripEnvelopePrefix } from "../protocol/envelope";
 import { formatTimestamp } from "../protocol/formatter";
 
 export { encodeImageBlock, sniffImageMime };
@@ -492,6 +492,7 @@ export function parseClaudeJsonlTurns(raw: string): ExternalTurn[] {
       role: type === "user" ? "user" : "assistant",
       text: cleaned,
       timestamp,
+      ...(type === "user" && isRoomEnvelope(text) ? { fromRoom: true } : {}),
     });
   }
 

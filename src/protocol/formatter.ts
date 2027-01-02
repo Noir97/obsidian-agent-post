@@ -13,7 +13,7 @@ import {
   updateFrontmatter,
 } from "./frontmatter";
 import { findDraftZone } from "./markdown";
-import { stripEnvelopePrefix } from "./envelope";
+import { isRoomEnvelope, isSilentRoomReply, stripEnvelopePrefix } from "./envelope";
 import { t } from "../i18n";
 
 export function formatTimestamp(date: Date = new Date()): string {
@@ -191,10 +191,12 @@ function renderUserTurnBlock(opts: {
   steers?: SteerRecord[];
   hop?: number;
   receiptKey?: string;
+  origin?: "room" | "external";
 }): string {
   const userHeading = buildTurnHeading(opts.seq, opts.senderHandle, opts.timestamp);
   const userMetaParts = [`ap:turn=u_${String(opts.seq).padStart(3, "0")}`];
   userMetaParts.push(`from=${opts.senderHandle}`);
+  if (opts.origin) userMetaParts.push(`origin=${opts.origin}`);
   if (opts.hop && opts.hop > 0) userMetaParts.push(`hop=${opts.hop}`);
   if (opts.receiptKey) userMetaParts.push(`done=${opts.receiptKey}`);
   const userMeta = `%% ${userMetaParts.join(" | ")} %%`;
@@ -223,6 +225,7 @@ function renderAssistantTurnBlock(opts: {
   hop?: number;
   turnId?: string;
   syncCursor?: string;
+  origin?: "room" | "external";
 }): { block: string; assistantHeading: string } {
   const assistantHeading = buildTurnHeading(
     opts.seq,
@@ -236,6 +239,7 @@ function renderAssistantTurnBlock(opts: {
     `provider=${opts.provider}`,
     `from=@${opts.replyHandle}`,
   ];
+  if (opts.origin) assistantMetaParts.push(`origin=${opts.origin}`);
   if (opts.hop && opts.hop > 0) assistantMetaParts.push(`hop=${opts.hop}`);
   const assistantMeta = `%% ${assistantMetaParts.join(" | ")} %%`;
 
@@ -490,6 +494,7 @@ export interface AppendTurnPairOptions {
   receiptKey?: string;
   turnId?: string;
   syncCursor?: string;
+  origin?: "room" | "external";
   envelopeHash?: string;
   newThreadId?: string;
   forkedFrom?: string;
@@ -527,6 +532,7 @@ export function appendTurnPair(
     steers: opts.steers,
     hop: opts.hop,
     receiptKey: opts.receiptKey,
+    origin: opts.origin,
   });
 
   const { block: assistantBlock, assistantHeading } = renderAssistantTurnBlock({
@@ -541,6 +547,7 @@ export function appendTurnPair(
     hop: opts.hop,
     turnId: opts.turnId,
     syncCursor: opts.syncCursor,
+    origin: opts.origin,
   });
 
   const turnBlock = `${userBlock}\n\n${assistantBlock}`;
@@ -574,15 +581,49 @@ export function appendTurnPair(
   };
 }
 
+const MONOTONIC_CURSOR_RE =
+  /^(agy_step_|codex_line_|codex_off_|claude_line_|wb_line_)(\d+)$/i;
+
+/**
+ * Prevents out-of-order async completions from rolling back a newer `last_synced_turn`
+ * cursor (e.g. `agy_step_100` -> `agy_step_90` or `codex_line_100` -> `codex_line_90`).
+ * Returns `undefined` when `incoming` should NOT overwrite `existing`.
+ */
+export function pickNewerSyncCursor(
+  existing: string | undefined,
+  incoming: string | undefined
+): string | undefined {
+  const inc = incoming?.trim();
+  if (!inc) return undefined;
+  const cur = existing?.trim();
+  if (!cur) return inc;
+  if (cur === inc) return undefined;
+
+  const curMatch = MONOTONIC_CURSOR_RE.exec(cur);
+  const incMatch = MONOTONIC_CURSOR_RE.exec(inc);
+  if (
+    curMatch &&
+    incMatch &&
+    curMatch[1].toLowerCase() === incMatch[1].toLowerCase()
+  ) {
+    return Number(incMatch[2]) > Number(curMatch[2]) ? inc : undefined;
+  }
+  return inc;
+}
+
+const CANONICAL_EXTERNAL_TURN_ID_RE =
+  /^(?:agy_step_|codex_line_|codex_off_|claude_|wb_|opencode_)/i;
+
 /**
  * Extracts the bodies of the most recent Obsidian-originated local turns
- * (turns whose `ap:turn=` is a local ID like `u_005`, `steer_005_1`, `a_005`)
- * so `appendExternalTurns()` can suppress a genuine local echo without ever
- * dropping a brand-new external turn that happens to repeat short text like "OK".
+ * that lack a canonical external sync ID (e.g. `u_005`, `steer_005_1`, `a_005`,
+ * or provider turn UUIDs like Codex `turn_*`), so `appendExternalTurns()` can
+ * suppress a genuine local echo without ever dropping an independent external turn
+ * that happens to repeat short text like "OK".
  */
 function extractRecentLocalEchoCandidates(
   markdown: string
-): Array<{ role: "user" | "assistant"; text: string }> {
+): Array<{ role: "user" | "assistant"; text: string; fromRoom: boolean }> {
   const draft = findDraftZone(markdown);
   const historyPart = draft
     ? markdown.split(/\r?\n/).slice(0, draft.separatorLine).join("\n")
@@ -596,8 +637,12 @@ function extractRecentLocalEchoCandidates(
   }
   if (starts.length === 0) return [];
 
-  const recentStarts = starts.slice(-4);
-  const candidates: Array<{ role: "user" | "assistant"; text: string }> = [];
+  const recentStarts = starts.slice(-8);
+  const candidates: Array<{
+    role: "user" | "assistant";
+    text: string;
+    fromRoom: boolean;
+  }> = [];
 
   for (let i = 0; i < recentStarts.length; i++) {
     const start = recentStarts[i];
@@ -609,15 +654,35 @@ function extractRecentLocalEchoCandidates(
     const metaMatch = /^%%\s*ap:turn=([^\s|]+)/.exec(metaLine.trim());
     if (!metaMatch) continue;
     const id = metaMatch[1];
+    const isExternalOrigin = /\borigin=external\b/.test(metaLine);
+    const isRoomOrigin = /\borigin=room\b/.test(metaLine);
     const isLocalUser = /^(?:u_\d+|steer_\d+_\d+)$/.test(id);
-    const isLocalAssistant = /^a_\d+$/.test(id);
+    // Only include assistant turns whose `ap:turn=` is NOT already a canonical external sync ID
+    // (turns with canonical IDs like `agy_step_2587` are already deduplicated by exact ID check!).
+    const isLocalAssistant =
+      !isLocalUser &&
+      !isExternalOrigin &&
+      !CANONICAL_EXTERNAL_TURN_ID_RE.test(id) &&
+      (/\bprovider=/.test(metaLine) || /^a_\d+$/.test(id));
     if (!isLocalUser && !isLocalAssistant) continue;
 
-    // Strip optional collapsible trace callout lines right below meta
+    // Strip optional collapsible trace callout or Room source-link quote lines right below meta
     const bodyLines = lines.slice(2);
     let bodyStart = 0;
     while (bodyStart < bodyLines.length && bodyLines[bodyStart].trim() === "") {
       bodyStart++;
+    }
+    if (
+      isLocalUser &&
+      bodyStart < bodyLines.length &&
+      /^>\s*来源：/.test(bodyLines[bodyStart])
+    ) {
+      while (bodyStart < bodyLines.length && bodyLines[bodyStart].startsWith(">")) {
+        bodyStart++;
+      }
+      while (bodyStart < bodyLines.length && bodyLines[bodyStart].trim() === "") {
+        bodyStart++;
+      }
     }
     if (
       isLocalAssistant &&
@@ -633,6 +698,7 @@ function extractRecentLocalEchoCandidates(
       candidates.push({
         role: isLocalUser ? "user" : "assistant",
         text: bodyText,
+        fromRoom: isRoomOrigin,
       });
     }
   }
@@ -666,28 +732,99 @@ export function appendExternalTurns(
   const blocks: string[] = [];
   let lastTurnId = split.data.last_synced_turn;
   const localEchoPool = extractRecentLocalEchoCandidates(markdown);
+  let lastUserWasExternalNew = false;
 
-  for (const turn of turns) {
+  for (let i = 0; i < turns.length; i++) {
+    const turn = turns[i];
     const trimmed = stripEnvelopePrefix(turn.text);
     if (!trimmed) {
       lastTurnId = turn.id;
       continue;
     }
 
-    // 1. Exact external turn ID check (idempotent across rescans)
-    if (markdown.includes(`ap:turn=${turn.id}`)) {
-      lastTurnId = turn.id;
+    const isRoomTurn = Boolean(turn.fromRoom || isRoomEnvelope(turn.text));
+
+    // Suppress Room `[AP_SILENT]` opt-out pairs ONLY when the paired user turn originated from a Room
+    // (never filter normal non-Room chats where the user legitimately asked the model to output `NO_REPLY`).
+    if (
+      turn.role === "user" &&
+      isRoomTurn &&
+      i + 1 < turns.length &&
+      turns[i + 1].role === "assistant" &&
+      isSilentRoomReply(stripEnvelopePrefix(turns[i + 1].text))
+    ) {
+      lastTurnId = turns[i + 1].id;
+      lastUserWasExternalNew = false;
+      i++;
       continue;
     }
 
-    // 2. Local-origin echo suppression (only consumes an exact recent local turn once)
-    const echoIdx = localEchoPool.findIndex(
-      (c) => c.role === turn.role && c.text === trimmed
-    );
-    if (echoIdx !== -1) {
-      localEchoPool.splice(echoIdx, 1);
+    // 1. Exact external turn ID check (idempotent across rescans)
+    if (markdown.includes(`ap:turn=${turn.id}`)) {
       lastTurnId = turn.id;
+      if (turn.role === "user") lastUserWasExternalNew = false;
       continue;
+    }
+
+    // 2. Origin-scoped, pair-aware local echo suppression:
+    //    - A Room-mirrored local turn (`origin=room`) can ONLY match an external turn with `fromRoom=true`,
+    //      so repeating the same user prompt independently in an external terminal is NEVER dropped.
+    //    - When a user turn is followed by an assistant turn, suppress the user turn as a local echo
+    //      ONLY if its paired assistant turn is ALSO already present (by exact ID or matching local echo).
+    if (turn.role === "user") {
+      const userEchoIdx = localEchoPool.findIndex(
+        (c) => c.role === "user" && c.fromRoom === isRoomTurn && c.text === trimmed
+      );
+      if (userEchoIdx !== -1) {
+        const next = i + 1 < turns.length ? turns[i + 1] : undefined;
+        if (next && next.role === "assistant") {
+          const nextTrimmed = stripEnvelopePrefix(next.text);
+          const nextMatchedById = markdown.includes(`ap:turn=${next.id}`);
+          const nextEchoIdx = nextMatchedById
+            ? -1
+            : localEchoPool.findIndex(
+                (c, idx) =>
+                  idx !== userEchoIdx &&
+                  c.role === "assistant" &&
+                  c.fromRoom === isRoomTurn &&
+                  c.text === nextTrimmed
+              );
+          if (nextMatchedById || nextEchoIdx !== -1) {
+            if (nextEchoIdx !== -1) {
+              const hi = Math.max(userEchoIdx, nextEchoIdx);
+              const lo = Math.min(userEchoIdx, nextEchoIdx);
+              localEchoPool.splice(hi, 1);
+              localEchoPool.splice(lo, 1);
+            } else {
+              localEchoPool.splice(userEchoIdx, 1);
+            }
+            lastTurnId = next.id;
+            lastUserWasExternalNew = false;
+            i++;
+            continue;
+          }
+        } else {
+          localEchoPool.splice(userEchoIdx, 1);
+          lastTurnId = turn.id;
+          lastUserWasExternalNew = false;
+          continue;
+        }
+      }
+    } else if (!lastUserWasExternalNew) {
+      const echoIdx = localEchoPool.findIndex(
+        (c) => c.role === "assistant" && c.text === trimmed
+      );
+      if (echoIdx !== -1) {
+        localEchoPool.splice(echoIdx, 1);
+        lastTurnId = turn.id;
+        continue;
+      }
+    }
+
+    if (turn.role === "user") {
+      lastUserWasExternalNew = true;
+    } else {
+      lastUserWasExternalNew = false;
     }
 
     const speaker = turn.role === "user" ? "@me" : `@${handle}`;

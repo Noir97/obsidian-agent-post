@@ -1,6 +1,11 @@
 import { HydratedNote, ImageAttachment, VaultBridge } from "../types";
 import { splitFrontmatter } from "../protocol/frontmatter";
-import { extractHeadingSection, extractWikilinks } from "../protocol/markdown";
+import {
+  extractHeadingSection,
+  extractWikilinks,
+  findDraftZone,
+  normalizeHandle,
+} from "../protocol/markdown";
 
 const MIME_BY_EXT: Record<string, string> = {
   ".png": "image/png",
@@ -126,6 +131,182 @@ export function buildForkSeedExcerpt(
   const trimmed = body.trim();
   if (trimmed.length <= maxChars) return trimmed;
   return "...(earlier turns omitted)...\n\n" + trimmed.slice(-maxChars);
+}
+
+const ROOM_TURN_HEADING_RE = /^###\s+T(\d{3,})\s+·\s+(@[^·\n]+?)(?:\s+·\s+.*)?$/;
+const ROOM_SILENT_WATERMARK_RE =
+  /^\s*%%\s*ap:silent=@([^|%\n]+?)\s*\|\s*turn=T(\d{3,})\s*%%\s*$/i;
+const ROOM_META_LINE_RE = /^\s*%%\s*ap:[^%\n]+%%\s*$/;
+
+interface RoomTurnEntry {
+  seq: number;
+  speaker: string;
+  speakerLower: string;
+  body: string;
+}
+
+/**
+ * Computes incremental Room conversation context that `targetHandle` has not yet seen
+ * (Lazy Catch-up + concurrent-turn sibling visibility).
+ *
+ * Rules:
+ * - Finds the highest turn sequence `< currentTurnSeq` where `targetHandle` either spoke
+ *   or recorded a silent read watermark (`%% ap:silent=@Handle | turn=Txxx %%`).
+ * - Includes:
+ *   1. Sibling Agent replies from `lastParticipatedSeq` (which ran concurrently with `targetHandle`).
+ *   2. All user + peer messages in `lastParticipatedSeq < seq < currentTurnSeq` (Lazy Catch-up).
+ *   3. Peer replies already committed in `currentTurnSeq` (for intra-turn relays), never
+ *      duplicating `currentTurnSeq`'s `@me` prompt or an explicit `excludeBody`.
+ */
+export function extractMissedRoomContext(
+  roomMarkdown: string,
+  targetHandle: string,
+  currentTurnSeq: number | undefined,
+  opts?: { maxChars?: number; excludeBody?: string }
+): string {
+  const targetLower = normalizeHandle(targetHandle).toLowerCase();
+  if (!targetLower) return "";
+
+  const maxChars = opts?.maxChars ?? 12_000;
+  const excludeNorm = opts?.excludeBody?.trim() ?? "";
+
+  const allLines = roomMarkdown.split(/\r?\n/);
+  const draft = findDraftZone(roomMarkdown);
+  const bodyLines = draft ? allLines.slice(0, draft.separatorLine) : allLines;
+
+  const entries: RoomTurnEntry[] = [];
+  const silentTurns = new Set<number>();
+
+  let activeSeq: number | null = null;
+  let activeSpeaker = "";
+  let activeBuf: string[] = [];
+  let fence: string | null = null;
+
+  const flushActive = () => {
+    if (activeSeq === null) return;
+    const cleaned = stripExecutionTrace(
+      activeBuf
+        .filter((l) => !ROOM_META_LINE_RE.test(l))
+        .join("\n")
+        .trim()
+    ).trim();
+    if (cleaned) {
+      const normalizedSpeaker = activeSpeaker.startsWith("@")
+        ? `@${normalizeHandle(activeSpeaker)}`
+        : activeSpeaker;
+      entries.push({
+        seq: activeSeq,
+        speaker: normalizedSpeaker,
+        speakerLower: normalizedSpeaker.replace(/^@/, "").toLowerCase(),
+        body: cleaned,
+      });
+    }
+    activeSeq = null;
+    activeSpeaker = "";
+    activeBuf = [];
+  };
+
+  for (const line of bodyLines) {
+    const trimmed = line.trim();
+    if (fence) {
+      if (trimmed.startsWith(fence) && !trimmed.slice(fence.length).trim()) {
+        fence = null;
+      }
+      if (activeSeq !== null) activeBuf.push(line);
+      continue;
+    }
+    const fm = /^(`{3,}|~{3,})/.exec(trimmed);
+    if (fm) {
+      fence = fm[1];
+      if (activeSeq !== null) activeBuf.push(line);
+      continue;
+    }
+
+    const silentMatch = ROOM_SILENT_WATERMARK_RE.exec(line);
+    if (silentMatch) {
+      const who = normalizeHandle(silentMatch[1]).toLowerCase();
+      const seq = Number(silentMatch[2]);
+      if (who === targetLower && Number.isFinite(seq)) {
+        silentTurns.add(seq);
+      }
+      continue;
+    }
+
+    const headingMatch = ROOM_TURN_HEADING_RE.exec(trimmed);
+    if (headingMatch) {
+      flushActive();
+      activeSeq = Number(headingMatch[1]);
+      activeSpeaker = headingMatch[2].trim();
+      activeBuf = [];
+      continue;
+    }
+
+    if (activeSeq !== null) {
+      activeBuf.push(line);
+    }
+  }
+  flushActive();
+
+  if (entries.length === 0) return "";
+
+  const effectiveCurrent =
+    currentTurnSeq ?? Math.max(...entries.map((e) => e.seq)) + 1;
+
+  let lastParticipatedSeq = 0;
+  for (const e of entries) {
+    if (e.seq < effectiveCurrent && e.speakerLower === targetLower) {
+      if (e.seq > lastParticipatedSeq) lastParticipatedSeq = e.seq;
+    }
+  }
+  for (const s of silentTurns) {
+    if (s < effectiveCurrent && s > lastParticipatedSeq) {
+      lastParticipatedSeq = s;
+    }
+  }
+
+  const missed: RoomTurnEntry[] = [];
+  for (const e of entries) {
+    if (e.speakerLower === targetLower) continue;
+    const isUser = e.speakerLower === "me";
+    if (excludeNorm && e.body === excludeNorm) continue;
+
+    if (e.seq === lastParticipatedSeq && lastParticipatedSeq > 0) {
+      // Concurrent sibling Agent reply from the last turn targetHandle participated in
+      if (!isUser) missed.push(e);
+    } else if (e.seq > lastParticipatedSeq && e.seq < effectiveCurrent) {
+      // Full missed turns while targetHandle was not invoked (Lazy Catch-up)
+      missed.push(e);
+    } else if (e.seq === effectiveCurrent && !isUser) {
+      // Peer replies already written in the current turn (e.g. intra-turn auto-relay)
+      missed.push(e);
+    }
+  }
+
+  if (missed.length === 0) return "";
+
+  const formatted = missed.map(
+    (e) =>
+      `### T${String(e.seq).padStart(3, "0")} · ${e.speaker}\n${e.body}`
+  );
+
+  // Keep the most recent missed blocks within `maxChars` budget
+  const kept: string[] = [];
+  let total = 0;
+  for (let i = formatted.length - 1; i >= 0; i--) {
+    const chunk = formatted[i];
+    if (kept.length > 0 && total + chunk.length + 2 > maxChars) {
+      kept.unshift("...(earlier missed Room messages omitted)...");
+      break;
+    }
+    if (kept.length === 0 && chunk.length > maxChars) {
+      kept.unshift(chunk.slice(0, maxChars) + "\n...(truncated)");
+      break;
+    }
+    kept.unshift(chunk);
+    total += chunk.length + 2;
+  }
+
+  return kept.join("\n\n");
 }
 
 function getLowerExtname(rawPath: string): string {

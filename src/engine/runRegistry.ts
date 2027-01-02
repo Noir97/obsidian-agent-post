@@ -31,6 +31,7 @@ export interface ActiveRunState {
 export interface RunQuery {
   getActiveRunForFile(filePath: string): ActiveRunState | undefined;
   getActiveRunAffectingFile(filePath: string): ActiveRunState | undefined;
+  getActiveRunsAffectingFile(filePath: string): ActiveRunState[];
   isTargetBusy(filePath: string, threadId?: string): boolean;
   getActiveRuns(): ActiveRunState[];
 }
@@ -78,18 +79,25 @@ export class RunRegistry implements RunQuery {
   }
 
   /**
+   * Returns all active runs affecting `filePath` (primary runs initiated in `filePath` first,
+   * followed by runs targeting this Agent's canonical Thread from a Room / inline mention).
+   */
+  getActiveRunsAffectingFile(filePath: string): ActiveRunState[] {
+    const primary: ActiveRunState[] = [];
+    const secondary: ActiveRunState[] = [];
+    for (const run of this.runs.values()) {
+      if (run.filePath === filePath) primary.push(run);
+      else if (run.targetFilePath === filePath) secondary.push(run);
+    }
+    return [...primary, ...secondary];
+  }
+
+  /**
    * Returns an active run affecting `filePath` — either initiated directly in `filePath`
    * OR targeting this Agent's canonical Thread from a Multi-Agent Room / inline mention.
    */
   getActiveRunAffectingFile(filePath: string): ActiveRunState | undefined {
-    let secondary: ActiveRunState | undefined;
-    for (const run of this.runs.values()) {
-      if (run.filePath === filePath) return run;
-      if (!secondary && run.targetFilePath === filePath) {
-        secondary = run;
-      }
-    }
-    return secondary;
+    return this.getActiveRunsAffectingFile(filePath)[0];
   }
 
   /**

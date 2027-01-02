@@ -833,3 +833,790 @@ describe("0.8.1 bounded collaboration", () => {
     expect(refs[1].truncated).toBe(false);
   });
 });
+
+describe("0.8.3 Room shared context, mention-scoped routing & [AP_SILENT]", () => {
+  async function roomFixture() {
+    const vault = new MemoryVault();
+    for (const handle of ["Alpha", "Beta", "Gamma"]) {
+      await vault.create(
+        `Agent Post/Threads/${handle}.md`,
+        renderNewThreadDocument({ handle, provider: "codex", threadId: handle })
+      );
+    }
+    const roomPath = "Agent Post/Rooms/Squad.md";
+    await vault.create(
+      roomPath,
+      renderNewRoomDocument({
+        title: "Squad",
+        participants: ["Alpha", "Beta", "Gamma"],
+      })
+    );
+    const contacts = new ContactsRegistry();
+    await contacts.rebuildFromVault(vault);
+    return { vault, contacts, roomPath };
+  }
+
+  it("narrows Room delivery to explicitly @-mentioned members (ignoring quotes) and lazily catches up skipped peers", async () => {
+    const { vault, contacts, roomPath } = await roomFixture();
+    const calls: Array<{ threadId: string; prompt: string }> = [];
+    const codex = new MockAdapter("codex", (req) => {
+      calls.push({ threadId: req.threadId!, prompt: req.prompt });
+      if (req.threadId === "Alpha") {
+        return "> [!note]- 执行轨迹\n> - secret-tool\n\nAlpha 方案：采用事件游标。";
+      }
+      return "Beta 已了解 Alpha 的方案，补充一条风控建议。";
+    });
+    const relay = new RelayEngine(
+      vault,
+      contacts,
+      new ReceiptStore(),
+      { codex },
+      () => DEFAULT_SETTINGS
+    );
+
+    // T001: explicitly mention only @Alpha (with a blockquote citing @Gamma that must NOT hijack routing)
+    await vault.process(roomPath, (doc) =>
+      doc
+        .replace(
+          "## @me\n\n\n",
+          "## @me\n\n> 引用：@Gamma 之前提过\n\n@Alpha 请出一下事件游标方案\n\n"
+        )
+        .replace("- [ ] 发送给 @Alpha @Beta @Gamma", "- [x] 发送给 @Alpha @Beta @Gamma")
+    );
+    expect(await relay.processFile(roomPath)).toBe(1);
+    expect(calls.map((c) => c.threadId)).toEqual(["Alpha"]);
+    // Explicitly addressed single target should NOT be offered `[AP_SILENT]`
+    expect(calls[0].prompt).not.toContain("[Room Silence Option]");
+
+    // T002: now mention @Beta -> Beta lazily receives T001 (@me + @Alpha) stripped of execution trace!
+    await vault.process(roomPath, (doc) =>
+      doc
+        .replace("## @me\n\n\n", "## @me\n\n@Beta 你怎么看刚才的方案？\n\n")
+        .replace("- [ ] 发送给 @Alpha @Beta @Gamma", "- [x] 发送给 @Alpha @Beta @Gamma")
+    );
+    expect(await relay.processFile(roomPath)).toBe(1);
+    expect(calls.map((c) => c.threadId)).toEqual(["Alpha", "Beta"]);
+    expect(calls[1].prompt).toContain("[Missed Room Conversation");
+    expect(calls[1].prompt).toContain("Alpha 方案：采用事件游标。");
+    expect(calls[1].prompt).not.toContain("secret-tool");
+    expect(calls[1].prompt).not.toContain("Beta 已了解");
+  });
+
+  it("shares concurrent sibling replies across peers on the next Room turn", async () => {
+    const { vault, contacts, roomPath } = await roomFixture();
+    const calls: Array<{ threadId: string; prompt: string }> = [];
+    const codex = new MockAdapter("codex", (req) => {
+      calls.push({ threadId: req.threadId!, prompt: req.prompt });
+      if (req.threadId === "Alpha") return "ALPHA_PROPOSAL_V1";
+      if (req.threadId === "Beta") return "BETA_PROPOSAL_V1";
+      return "[AP_SILENT]";
+    });
+    const relay = new RelayEngine(
+      vault,
+      contacts,
+      new ReceiptStore(),
+      { codex },
+      () => DEFAULT_SETTINGS
+    );
+
+    // T001: broadcast (no explicit @mention) -> Alpha & Beta speak, Gamma stays `[AP_SILENT]`
+    await vault.process(roomPath, (doc) =>
+      doc
+        .replace("## @me\n\n\n", "## @me\n\n大家各出一版方案\n\n")
+        .replace("- [ ] 发送给 @Alpha @Beta @Gamma", "- [x] 发送给 @Alpha @Beta @Gamma")
+    );
+    expect(await relay.processFile(roomPath)).toBe(1);
+
+    const afterT1 = await vault.read(roomPath);
+    expect(afterT1).toContain("ALPHA_PROPOSAL_V1");
+    expect(afterT1).toContain("BETA_PROPOSAL_V1");
+    expect(afterT1).not.toContain("### T001 · @Gamma");
+    expect(afterT1).toContain("%% ap:silent=@Gamma | turn=T001 %%");
+
+    // T002: broadcast follow-up -> Alpha sees Beta's T001 (not its own), Beta sees Alpha's T001,
+    // Gamma (which silently read T001) sees BOTH Alpha & Beta's T001 replies without duplicating T001 @me!
+    calls.length = 0;
+    await vault.process(roomPath, (doc) =>
+      doc
+        .replace("## @me\n\n\n", "## @me\n\n现在各自能看到对方的方案吗？\n\n")
+        .replace("- [ ] 发送给 @Alpha @Beta @Gamma", "- [x] 发送给 @Alpha @Beta @Gamma")
+    );
+    expect(await relay.processFile(roomPath)).toBe(1);
+
+    const alphaPrompt = calls.find((c) => c.threadId === "Alpha")!.prompt;
+    const betaPrompt = calls.find((c) => c.threadId === "Beta")!.prompt;
+    const gammaPrompt = calls.find((c) => c.threadId === "Gamma")!.prompt;
+
+    expect(alphaPrompt).toContain("BETA_PROPOSAL_V1");
+    expect(alphaPrompt).not.toContain("ALPHA_PROPOSAL_V1");
+    expect(betaPrompt).toContain("ALPHA_PROPOSAL_V1");
+    expect(betaPrompt).not.toContain("BETA_PROPOSAL_V1");
+    expect(gammaPrompt).toContain("ALPHA_PROPOSAL_V1");
+    expect(gammaPrompt).toContain("BETA_PROPOSAL_V1");
+    expect(gammaPrompt).not.toContain("大家各出一版方案");
+  });
+
+  it("settles Room status cleanly to idle when every participant replies [AP_SILENT]", async () => {
+    const { vault, contacts, roomPath } = await roomFixture();
+    const codex = new MockAdapter("codex", () => "[AP_SILENT]");
+    const relay = new RelayEngine(
+      vault,
+      contacts,
+      new ReceiptStore(),
+      { codex },
+      () => DEFAULT_SETTINGS
+    );
+
+    await vault.process(roomPath, (doc) =>
+      doc
+        .replace("## @me\n\n\n", "## @me\n\n@all 仅同步背景，无需回复\n\n")
+        .replace("- [ ] 发送给 @Alpha @Beta @Gamma", "- [x] 发送给 @Alpha @Beta @Gamma")
+    );
+    expect(await relay.processFile(roomPath)).toBe(1);
+
+    const doc = await vault.read(roomPath);
+    expect(splitFrontmatter(doc).data.status).toBe("idle");
+    expect(doc).not.toContain("### T001 · @Alpha");
+    expect(doc).not.toContain("### T001 · @Beta");
+    expect(doc).not.toContain("### T001 · @Gamma");
+    expect(doc).toContain("%% ap:silent=@Alpha | turn=T001 %%");
+    expect(doc).toContain("%% ap:silent=@Beta | turn=T001 %%");
+    expect(doc).toContain("%% ap:silent=@Gamma | turn=T001 %%");
+  });
+
+  it("supports Chinese prefix @mentions (请@Alpha), steers 2nd concurrent Room member & resets gate cleanly, suppresses external [AP_SILENT], and mirrors Room replies to Thread without echo duplication", async () => {
+    const { vault, contacts, roomPath } = await roomFixture();
+    const { appendExternalTurns } = await import("../src/protocol/formatter");
+    const { extractExplicitRoomMentions } = await import("../src/protocol/markdown");
+
+    // 1. Chinese prefix without space matches `@Alpha`, while email `dev@Alpha.com` does not
+    expect(
+      extractExplicitRoomMentions("请@Alpha 看一下这个问题，抄送 dev@Beta.com", [
+        "Alpha",
+        "Beta",
+        "Gamma",
+      ])
+    ).toEqual({ targets: ["Alpha"], isBroadcastAll: false });
+
+    // 2. Concurrent Room run (Alpha + Beta): steering the 2nd member (@Beta) steers Beta (no duplicate send!)
+    //    and cleanly resets the full Room bottom gate `- [ ] 发送给 @Alpha @Beta @Gamma` so rescanning is 0.
+    const steeredLog: Array<{ handle: string; text: string }> = [];
+    const sendCounts = new Map<string, number>();
+    let releaseAll!: () => void;
+    const gate = new Promise<void>((r) => {
+      releaseAll = r;
+    });
+    let readyCount = 0;
+    let bothReady!: () => void;
+    const bothReadyPromise = new Promise<void>((r) => {
+      bothReady = r;
+    });
+
+    const codex: AgentAdapter = {
+      id: "codex",
+      detectRuntime: async () => ({ provider: "codex", available: true }),
+      listExternalThreads: async () => [],
+      fetchExternalTurns: async () => [],
+      sendTurn: async (req) => {
+        const h = req.threadId!;
+        sendCounts.set(h, (sendCounts.get(h) ?? 0) + 1);
+        if (h === "Gamma") {
+          return {
+            threadId: "Gamma",
+            replyText: "[AP_SILENT]",
+            turnId: "turn_gamma_silent",
+            syncCursor: "codex_line_50",
+            durationMs: 10,
+            toolsUsed: [],
+          };
+        }
+        req.onSteerReady?.({
+          mode: "native",
+          steer: async (text) => {
+            steeredLog.push({ handle: h, text });
+            return { mode: "native", accepted: true };
+          },
+        });
+        readyCount++;
+        if (readyCount === 2) bothReady();
+        await gate;
+        return {
+          threadId: h,
+          replyText: `${h} 完成结论`,
+          turnId: `turn_${h}_1`,
+          durationMs: 50,
+          toolsUsed: [],
+        };
+      },
+    };
+
+    const relay = new RelayEngine(
+      vault,
+      contacts,
+      new ReceiptStore(),
+      { codex },
+      () => DEFAULT_SETTINGS
+    );
+
+    await vault.process(roomPath, (doc) =>
+      doc
+        .replace("## @me\n\n\n", "## @me\n\n大家并发处理\n\n")
+        .replace("- [ ] 发送给 @Alpha @Beta @Gamma", "- [x] 发送给 @Alpha @Beta @Gamma")
+    );
+    const runPromise = relay.processFile(roomPath);
+    await bothReadyPromise;
+
+    // Steer the 2nd concurrent member (`请@Beta 换个方案`) while both Alpha & Beta are running
+    await vault.process(roomPath, (doc) =>
+      doc
+        .replace("## @me\n\n\n", "## @me\n\n请@Beta 换个方案\n\n")
+        .replace("- [ ] 发送给 @Alpha @Beta @Gamma", "- [x] 发送给 @Alpha @Beta @Gamma")
+    );
+    expect(await relay.processFile(roomPath)).toBe(1);
+    // Gate MUST be reset to unchecked full Room participants, so immediate rescan dispatches 0!
+    expect(await relay.processFile(roomPath)).toBe(0);
+    expect(steeredLog).toEqual([{ handle: "Beta", text: "请@Beta 换个方案" }]);
+    expect(sendCounts.get("Beta")).toBe(1);
+    const roomAfterSteer = await vault.read(roomPath);
+    expect(roomAfterSteer).toContain("- [ ] 发送给 @Alpha @Beta @Gamma");
+
+    releaseAll();
+    await runPromise;
+
+    // 3. Room reply was immediately mirrored to Alpha's Thread with jump link & calm status (`idle`),
+    //    and subsequent external sync of the same turn deduplicates cleanly (0 appended)!
+    const alphaThread = await vault.read("Agent Post/Threads/Alpha.md");
+    expect(alphaThread).toContain("> 来源：[[Agent Post/Rooms/Squad#T001 · @Alpha");
+    expect(alphaThread).toContain("Alpha 完成结论");
+    expect(splitFrontmatter(alphaThread).data.status).toBe("idle");
+
+    const extEcho = appendExternalTurns(
+      alphaThread,
+      [
+        { id: "codex_line_90", role: "user", text: "大家并发处理", fromRoom: true },
+        { id: "codex_line_91", role: "assistant", text: "Alpha 完成结论" },
+      ],
+      "Alpha",
+      "codex",
+      true
+    );
+    expect(extEcho.appendedCount).toBe(0);
+    expect(splitFrontmatter(extEcho.updatedMarkdown).data.status).toBe("idle");
+
+    // 4. External sync suppresses `[AP_SILENT]` (and its paired `[Room Silence Option]` prompt)
+    //    without jumping the Thread's existing external consumption cursor
+    const gammaThread = await vault.read("Agent Post/Threads/Gamma.md");
+    expect(gammaThread).not.toContain("[AP_SILENT]");
+    const extSilent = appendExternalTurns(
+      gammaThread,
+      [
+        {
+          id: "codex_line_51",
+          role: "user",
+          text: "[Obsidian Agent Post]\nSender: @me | Recipient: @Gamma\n\n[Room Silence Option] ...\n\n[Message from @me]\n无关广播",
+        },
+        { id: "codex_line_52", role: "assistant", text: "[AP_SILENT]" },
+      ],
+      "Gamma",
+      "codex",
+      true
+    );
+    expect(extSilent.appendedCount).toBe(0);
+    expect(extSilent.lastTurnId).toBe("codex_line_52");
+    expect(extSilent.updatedMarkdown).not.toContain("[AP_SILENT]");
+    expect(splitFrontmatter(extSilent.updatedMarkdown).data.status).toBe("idle");
+  });
+
+  it("handles real adapter stripEnvelopePrefix order for silent Room pairs, monotonic cursors, rebound threads, and repeated short 'OK' replies", async () => {
+    const fs = await import("fs");
+    const os = await import("os");
+    const path = await import("path");
+    const { AgyAdapter } = await import("../src/adapters/agy");
+    const { CodexAdapter } = await import("../src/adapters/codex");
+    const { appendExternalTurns, pickNewerSyncCursor } = await import(
+      "../src/protocol/formatter"
+    );
+    const { buildAgentEnvelope } = await import("../src/protocol/envelope");
+    const { updateFrontmatter } = await import("../src/protocol/frontmatter");
+
+    // 1. P0-1: Real Codex & AGY adapter fetchExternalTurns preserve `fromRoom` BEFORE stripping envelope,
+    //    so `[AP_SILENT]` + its paired Room broadcast prompt append 0 turns and keep Thread `idle`.
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ap-silent-sync-"));
+    try {
+      const roomEnv = buildAgentEnvelope({
+        userPrompt: "全员广播：无关通知",
+        senderHandle: "@me",
+        targetHandle: "Gamma",
+        sourcePath: "Agent Post/Rooms/Squad.md",
+        hydratedNotes: [],
+        contactsRoster: [
+          {
+            handle: "Alpha",
+            aliases: [],
+            provider: "codex",
+            filePath: "Agent Post/Threads/Alpha.md",
+            threadId: "Alpha",
+            description: "",
+            status: "idle",
+            isBuiltin: false,
+          },
+          {
+            handle: "Gamma",
+            aliases: [],
+            provider: "codex",
+            filePath: "Agent Post/Threads/Gamma.md",
+            threadId: "Gamma",
+            description: "",
+            status: "idle",
+            isBuiltin: false,
+          },
+        ],
+        isInlineMention: false,
+        mode: "room",
+        roomParticipants: ["Alpha", "Gamma"],
+        allowSilent: true,
+      });
+
+      const rolloutPath = path.join(tmpDir, "rollout.jsonl");
+      fs.writeFileSync(
+        rolloutPath,
+        [
+          JSON.stringify({
+            type: "response_item",
+            timestamp: "2027-01-02T14:00:00Z",
+            payload: {
+              type: "message",
+              role: "user",
+              content: [{ type: "input_text", text: roomEnv }],
+            },
+          }),
+          JSON.stringify({
+            type: "response_item",
+            timestamp: "2027-01-02T14:00:02Z",
+            payload: {
+              type: "message",
+              role: "assistant",
+              content: [{ type: "output_text", text: "[AP_SILENT]" }],
+            },
+          }),
+        ].join("\n") + "\n",
+        "utf8"
+      );
+
+      const codexAdapter = new CodexAdapter(() => "");
+      const codexTurns = await codexAdapter.fetchExternalTurns(
+        {
+          provider: "codex",
+          externalId: "Gamma",
+          title: "Gamma",
+          preview: "",
+          updatedAt: Date.now(),
+          rolloutPath,
+        },
+        undefined,
+        20
+      );
+      expect(codexTurns).toHaveLength(2);
+      expect(codexTurns[0].fromRoom).toBe(true);
+      expect(codexTurns[0].text).toBe("全员广播：无关通知");
+
+      const transcriptPath = path.join(tmpDir, "transcript.jsonl");
+      fs.writeFileSync(
+        transcriptPath,
+        [
+          JSON.stringify({
+            step_index: 10,
+            source: "USER_EXPLICIT",
+            type: "USER_INPUT",
+            created_at: "2027-01-02T14:00:00Z",
+            content: `<USER_REQUEST>\n${roomEnv}\n</USER_REQUEST>`,
+          }),
+          JSON.stringify({
+            step_index: 11,
+            source: "MODEL",
+            type: "PLANNER_RESPONSE",
+            created_at: "2027-01-02T14:00:02Z",
+            content: "[AP_SILENT]",
+          }),
+        ].join("\n") + "\n",
+        "utf8"
+      );
+
+      const agyAdapter = new AgyAdapter(() => "");
+      const agyTurns = await agyAdapter.fetchExternalTurns(
+        {
+          provider: "agy",
+          externalId: "Gamma",
+          title: "Gamma",
+          preview: "",
+          updatedAt: Date.now(),
+          transcriptPath,
+        },
+        undefined,
+        20
+      );
+      expect(agyTurns).toHaveLength(2);
+      expect(agyTurns[0].fromRoom).toBe(true);
+
+      const baseThread = renderNewThreadDocument({
+        handle: "Gamma",
+        provider: "codex",
+        threadId: "Gamma",
+      });
+      const codexRes = appendExternalTurns(baseThread, codexTurns, "Gamma", "codex", true);
+      expect(codexRes.appendedCount).toBe(0);
+      expect(splitFrontmatter(codexRes.updatedMarkdown).data.status).toBe("idle");
+
+      const agyRes = appendExternalTurns(baseThread, agyTurns, "Gamma", "agy", true);
+      expect(agyRes.appendedCount).toBe(0);
+      expect(splitFrontmatter(agyRes.updatedMarkdown).data.status).toBe("idle");
+      agyAdapter.dispose();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+
+    // 2. P0-2: Monotonic cursor guard prevents rolling back `agy_step_100 -> agy_step_90` / `codex_line_100 -> codex_line_90`
+    expect(pickNewerSyncCursor("agy_step_100", "agy_step_90")).toBeUndefined();
+    expect(pickNewerSyncCursor("codex_line_100", "codex_line_90")).toBeUndefined();
+    expect(pickNewerSyncCursor("agy_step_100", "agy_step_105")).toBe("agy_step_105");
+    expect(pickNewerSyncCursor("codex_line_100", "codex_line_105")).toBe("codex_line_105");
+
+    const { vault, contacts, roomPath } = await roomFixture();
+    await vault.process("Agent Post/Threads/Alpha.md", (doc) =>
+      updateFrontmatter(doc, { last_synced_turn: "agy_step_100" })
+    );
+    await contacts.rebuildFromVault(vault);
+
+    const staleAdapter = new MockAdapter("codex", () => ({
+      replyText: "OK",
+      turnId: "turn_room_ok",
+      syncCursor: "agy_step_90",
+    }));
+    const relay = new RelayEngine(
+      vault,
+      contacts,
+      new ReceiptStore(),
+      { codex: staleAdapter },
+      () => DEFAULT_SETTINGS
+    );
+    await vault.process(roomPath, (doc) =>
+      doc
+        .replace("## @me\n\n\n", "## @me\n\n@Alpha 确认收到吗\n\n")
+        .replace("- [ ] 发送给 @Alpha @Beta @Gamma", "- [x] 发送给 @Alpha @Beta @Gamma")
+    );
+    await relay.processFile(roomPath);
+
+    const alphaAfterRoom = await vault.read("Agent Post/Threads/Alpha.md");
+    expect(splitFrontmatter(alphaAfterRoom).data.last_synced_turn).toBe("agy_step_100");
+
+    // 3. P0-3: Independent external turn replying "OK" right after Room replied "OK" MUST NOT be dropped!
+    const indepExt = appendExternalTurns(
+      alphaAfterRoom,
+      [
+        { id: "codex_line_200", role: "user", text: "终端独立提问" },
+        { id: "codex_line_201", role: "assistant", text: "OK" },
+      ],
+      "Alpha",
+      "codex",
+      true
+    );
+    expect(indepExt.appendedCount).toBe(2);
+    expect(indepExt.updatedMarkdown).toContain("终端独立提问");
+    expect(indepExt.updatedMarkdown).toContain("ap:turn=codex_line_201");
+  });
+
+  it("defaults defaultAutoRelayMaxHops to 0 (unlimited) so multi-round chains run past 4 hops until naturally completed", async () => {
+    expect(DEFAULT_SETTINGS.defaultAutoRelayMaxHops).toBe(0);
+    const { vault, contacts, roomPath } = await roomFixture();
+    let rounds = 0;
+    const codex = new MockAdapter("codex", (req) => {
+      rounds++;
+      if (req.threadId === "Alpha") {
+        if (rounds < 6) return `@Beta 第 ${rounds} 轮请复审`;
+        return "Alpha 终审通过，自然结束。";
+      }
+      if (req.prompt.includes("Alpha 终审通过")) {
+        return "Beta 确认结束，不再 @ 任何人。";
+      }
+      return `@Alpha 第 ${rounds} 轮发现 1 个细节，请再改一下`;
+    });
+    const relay = new RelayEngine(
+      vault,
+      contacts,
+      new ReceiptStore(),
+      { codex },
+      () => DEFAULT_SETTINGS
+    );
+
+    await vault.process(roomPath, (doc) =>
+      doc
+        .replace("## @me\n\n\n", "## @me\n\n@Alpha 开始多轮打磨\n\n")
+        .replace("- [ ] 发送给 @Alpha @Beta @Gamma", "- [x] 发送给 @Alpha @Beta @Gamma")
+    );
+    expect(await relay.processFile(roomPath)).toBe(1);
+    // Ran well past the old 4-hop cap and terminated naturally once neither side @-mentioned the other
+    expect(rounds).toBeGreaterThan(6);
+    expect(rounds).toBe(8);
+    const finalRoom = await vault.read(roomPath);
+    expect(finalRoom).toContain("Alpha 终审通过，自然结束。");
+    expect(finalRoom).toContain("Beta 确认结束，不再 @ 任何人。");
+  });
+
+  it("allows identical short handoff prompts (e.g. '@Beta 请复审') across rounds when reply content progressed, and teaches Room handoff rules in envelope", async () => {
+    const { vault, contacts, roomPath } = await roomFixture();
+    let alphaCalls = 0;
+    let betaCalls = 0;
+    let firstPromptToAlpha = "";
+    const codex = new MockAdapter("codex", (req) => {
+      if (req.threadId === "Alpha") {
+        alphaCalls++;
+        if (alphaCalls === 1) {
+          firstPromptToAlpha = req.prompt;
+          return "第一版实现完成。\n@Beta 请复审";
+        }
+        if (alphaCalls === 2) {
+          return "已修复你指出的 2 个问题，测试全绿。\n@Beta 请复审";
+        }
+        return "Alpha 收到放行结论，准备发版。";
+      }
+      betaCalls++;
+      if (betaCalls === 1) return "发现 2 个问题，请修复。";
+      return "复审通过，可以发版！";
+    });
+    const relay = new RelayEngine(
+      vault,
+      contacts,
+      new ReceiptStore(),
+      { codex },
+      () => DEFAULT_SETTINGS
+    );
+
+    await vault.process(roomPath, (doc) =>
+      doc
+        .replace("## @me\n\n\n", "## @me\n\n@Alpha 开始开发并请 Beta 复审\n\n")
+        .replace("- [ ] 发送给 @Alpha @Beta @Gamma", "- [x] 发送给 @Alpha @Beta @Gamma")
+    );
+    expect(await relay.processFile(roomPath)).toBe(1);
+
+    // Second `@Beta 请复审` MUST NOT be skipped by cross-round deduplication!
+    expect(alphaCalls).toBe(3);
+    expect(betaCalls).toBe(2);
+    expect(firstPromptToAlpha).toContain("Channel: Room");
+    expect(firstPromptToAlpha).toContain("Trigger: Direct @mention");
+    expect(firstPromptToAlpha).toContain("Room Collaboration Rules:");
+    expect(firstPromptToAlpha).toContain("@Handle <request>");
+    const finalRoom = await vault.read(roomPath);
+    expect(finalRoom).toContain("复审通过，可以发版！");
+    expect(finalRoom).toContain("Alpha 收到放行结论，准备发版。");
+  });
+
+  it("never skips unsynced external turns (100 -> 101/102 terminal -> 103/104 Room mirror -> sync) using real generated Room envelopes for both Codex and AGY, preserves repeated terminal prompts and non-Room NO_REPLY", async () => {
+    const { updateFrontmatter } = await import("../src/protocol/frontmatter");
+    const { appendExternalTurns } = await import("../src/protocol/formatter");
+    const { isRoomEnvelope, stripEnvelopePrefix } = await import(
+      "../src/protocol/envelope"
+    );
+    const { sliceExternalTurns } = await import("../src/adapters/shared/adapterUtils");
+
+    for (const cfg of [
+      {
+        provider: "codex" as const,
+        prefix: "codex_line_",
+        roomReplyTurnId: "turn_room_uuid_104",
+        roomReplySyncCursor: "codex_line_104",
+      },
+      {
+        provider: "agy" as const,
+        prefix: "agy_step_",
+        roomReplyTurnId: "agy_step_104",
+        roomReplySyncCursor: "agy_step_104",
+      },
+    ]) {
+      const vault = new MemoryVault();
+      const threadPath = "Agent Post/Threads/Alpha.md";
+      const roomPath = "Agent Post/Rooms/Squad.md";
+      await vault.create(
+        threadPath,
+        updateFrontmatter(
+          renderNewThreadDocument({
+            handle: "Alpha",
+            provider: cfg.provider,
+            threadId: `thr_${cfg.provider}`,
+          }),
+          { last_synced_turn: `${cfg.prefix}100` }
+        )
+      );
+      await vault.create(
+        "Agent Post/Threads/Beta.md",
+        renderNewThreadDocument({
+          handle: "Beta",
+          provider: cfg.provider,
+          threadId: `thr_beta_${cfg.provider}`,
+        })
+      );
+      await vault.create(
+        roomPath,
+        renderNewRoomDocument({
+          title: "Squad",
+          participants: ["Alpha", "Beta"],
+        })
+          .replace("## @me\n\n\n", "## @me\n\n@Alpha 检查一下\n\n")
+          .replace("- [ ] 发送给 @Alpha @Beta", "- [x] 发送给 @Alpha @Beta")
+      );
+      const contacts = new ContactsRegistry();
+      await contacts.rebuildFromVault(vault);
+
+      // Capture the REAL generated Room envelope from `adapter.sendTurn(req)` (never hardcode `fromRoom: true`!)
+      let capturedRoomPrompt = "";
+      const rawExternalLog: Array<{
+        id: string;
+        role: "user" | "assistant";
+        rawText: string;
+      }> = [
+        { id: `${cfg.prefix}100`, role: "assistant", rawText: "Earlier synced turn" },
+        { id: `${cfg.prefix}101`, role: "user", rawText: "@Alpha 检查一下" },
+        { id: `${cfg.prefix}102`, role: "assistant", rawText: "终端独立回答-102" },
+      ];
+
+      const adapter: AgentAdapter = {
+        id: cfg.provider,
+        detectRuntime: async () => ({ provider: cfg.provider, available: true }),
+        listExternalThreads: async () => [
+          {
+            provider: cfg.provider,
+            externalId: `thr_${cfg.provider}`,
+            title: "Alpha",
+            preview: "",
+            updatedAt: Date.now(),
+          },
+        ],
+        fetchExternalTurns: async (_summary, afterTurnId, limit = 40) => {
+          // Simulate exact adapter pipeline: detect `isRoomEnvelope(raw)` BEFORE `stripEnvelopePrefix(raw)`
+          const parsed = rawExternalLog.map((item) => ({
+            id: item.id,
+            role: item.role,
+            text: item.role === "user" ? stripEnvelopePrefix(item.rawText) : item.rawText,
+            ...(item.role === "user" && isRoomEnvelope(item.rawText)
+              ? { fromRoom: true }
+              : {}),
+          }));
+          return sliceExternalTurns(parsed, afterTurnId, limit);
+        },
+        sendTurn: async (req) => {
+          capturedRoomPrompt = req.prompt;
+          rawExternalLog.push(
+            { id: `${cfg.prefix}103`, role: "user", rawText: req.prompt },
+            { id: `${cfg.prefix}104`, role: "assistant", rawText: "Room 镜像回答-104" }
+          );
+          return {
+            threadId: `thr_${cfg.provider}`,
+            replyText: "Room 镜像回答-104",
+            turnId: cfg.roomReplyTurnId,
+            syncCursor: cfg.roomReplySyncCursor,
+            durationMs: 30,
+            toolsUsed: [],
+          };
+        },
+      };
+
+      const relay = new RelayEngine(
+        vault,
+        contacts,
+        new ReceiptStore(),
+        { [cfg.provider]: adapter },
+        () => DEFAULT_SETTINGS
+      );
+      const sync = new ExternalSyncEngine(
+        vault,
+        contacts,
+        { [cfg.provider]: adapter },
+        relay.runs,
+        () => DEFAULT_SETTINGS
+      );
+
+      // Step 1: Room executes 103/104 (explicitly addressed `@Alpha`, zero missed context, zero silence option!)
+      expect(await relay.processFile(roomPath)).toBe(1);
+      expect(capturedRoomPrompt).toContain("Channel: Room");
+      expect(isRoomEnvelope(capturedRoomPrompt)).toBe(true);
+      const afterMirror = await vault.read(threadPath);
+      expect(afterMirror).toContain("Room 镜像回答-104");
+      expect(splitFrontmatter(afterMirror).data.last_synced_turn).toBe(
+        `${cfg.prefix}100`
+      );
+
+      // Step 2: ExternalSyncEngine runs -> MUST sync BOTH 101 & 102 (even with identical user text!),
+      //         deduplicate 103/104 cleanly via real `isRoomEnvelope` recognition, and advance cursor to 104!
+      expect(await sync.syncBoundThreads()).toBe(2);
+      const afterSync = await vault.read(threadPath);
+      expect(afterSync).toContain("终端独立回答-102");
+      expect(afterSync).toContain(`ap:turn=${cfg.prefix}101`);
+      expect(afterSync).toContain(`ap:turn=${cfg.prefix}102`);
+      expect(afterSync.split("Room 镜像回答-104").length - 1).toBe(1);
+      expect(splitFrontmatter(afterSync).data.last_synced_turn).toBe(
+        `${cfg.prefix}104`
+      );
+
+      // Step 3: Re-syncing is strictly idempotent (0 appended)
+      expect(await sync.syncBoundThreads()).toBe(0);
+    }
+
+    // Non-Room external chat explicitly outputting `NO_REPLY` MUST NOT be filtered!
+    const dmDoc = renderNewThreadDocument({
+      handle: "Alpha",
+      provider: "codex",
+      threadId: "thr_dm",
+    });
+    const nonRoomNoReply = appendExternalTurns(
+      dmDoc,
+      [
+        { id: "codex_line_301", role: "user", text: "请只回复 NO_REPLY" },
+        { id: "codex_line_302", role: "assistant", text: "NO_REPLY" },
+      ],
+      "Alpha",
+      "codex",
+      true
+    );
+    expect(nonRoomNoReply.appendedCount).toBe(2);
+    expect(nonRoomNoReply.updatedMarkdown).toContain("请只回复 NO_REPLY");
+    expect(nonRoomNoReply.updatedMarkdown).toContain("NO_REPLY");
+  });
+
+  it("suppresses premature auto-return when delegating to a 3rd peer (Alpha -> Beta -> Gamma -> Beta)", async () => {
+    const { vault, contacts, roomPath } = await roomFixture();
+    const order: string[] = [];
+    const codex = new MockAdapter("codex", (req) => {
+      const h = req.threadId!;
+      order.push(h);
+      if (h === "Alpha") {
+        return order.length === 1
+          ? "@Beta 请先核对再决定是否找 Gamma 验证"
+          : "Alpha 收到最终结论，完成。";
+      }
+      if (h === "Beta") {
+        if (!req.prompt.includes("Gamma 验证通过")) {
+          return "@Gamma 请帮忙做独立验证";
+        }
+        return "Beta 汇总 Gamma 验证通过，流程结束。";
+      }
+      return "Gamma 验证通过，无异常。";
+    });
+    const relay = new RelayEngine(
+      vault,
+      contacts,
+      new ReceiptStore(),
+      { codex },
+      () => DEFAULT_SETTINGS
+    );
+
+    await vault.process(roomPath, (doc) =>
+      doc
+        .replace("## @me\n\n\n", "## @me\n\n@Alpha 启动三方协作验证\n\n")
+        .replace("- [ ] 发送给 @Alpha @Beta @Gamma", "- [x] 发送给 @Alpha @Beta @Gamma")
+    );
+    expect(await relay.processFile(roomPath)).toBe(1);
+    // Exact order: Alpha -> Beta -> Gamma -> Beta (Beta MUST NOT bounce back to Alpha before Gamma finishes!)
+    expect(order).toEqual(["Alpha", "Beta", "Gamma", "Beta"]);
+    const finalRoom = await vault.read(roomPath);
+    expect(finalRoom).toContain("Beta 汇总 Gamma 验证通过，流程结束。");
+  });
+});

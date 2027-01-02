@@ -19,7 +19,7 @@ import {
 } from "./base";
 import { readJsonlTailText, sliceExternalTurns } from "./shared/adapterUtils";
 import { runStreamJsonTurn } from "./shared/streamJsonRunner";
-import { stripEnvelopePrefix } from "../protocol/envelope";
+import { isRoomEnvelope, stripEnvelopePrefix } from "../protocol/envelope";
 import { formatTimestamp } from "../protocol/formatter";
 
 interface WorkBuddySessionRow {
@@ -558,7 +558,13 @@ export function parseWorkBuddyJsonlTurns(raw: string): ExternalTurn[] {
           ? `wb_${obj.uuid}`
           : `wb_line_${i}`;
 
-    turns.push({ id, role, text: cleaned, timestamp });
+    turns.push({
+      id,
+      role,
+      text: cleaned,
+      timestamp,
+      ...(role === "user" && isRoomEnvelope(text) ? { fromRoom: true } : {}),
+    });
   }
 
   return turns;

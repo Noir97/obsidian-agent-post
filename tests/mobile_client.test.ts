@@ -404,4 +404,63 @@ describe("v0.5.0 Mobile Client Dual-Mode Compatibility", () => {
     expect(computeTurnCollapsePlan(doc, 10)).toBeNull();
     expect(computeTurnCollapsePlan(doc, 0)).toBeNull();
   });
+
+  it("identifies Room-mirrored and external-synced turns for Live Preview folding on agent-thread docs only", async () => {
+    const { computeSyncedTurnCollapseRanges } = await import(
+      "../src/ui/editor/turnCollapse"
+    );
+    const threadDoc = [
+      "---",
+      "type: agent-thread",
+      "handle: Architect",
+      "---",
+      "",
+      "### T001 · @me · 2027-01-02 22:00",
+      "%% ap:turn=u_001 | from=@me %%",
+      "",
+      "Direct DM question",
+      "",
+      "### T001 · @Architect · 2027-01-02 22:01",
+      "%% ap:turn=a_001 | provider=codex | from=@Architect %%",
+      "",
+      "Direct DM reply",
+      "",
+      "### T002 · @me · 2027-01-02 22:10",
+      "%% ap:turn=u_002 | from=@me | origin=room %%",
+      "",
+      "> 来源：[[Agent Post/Rooms/Agent Post Dev#T003 · @Architect · 2027-01-02 22:10]]",
+      "",
+      "Room question",
+      "",
+      "### T002 · @Architect · 2027-01-02 22:10",
+      "%% ap:turn=turn_r2 | provider=codex | from=@Architect | origin=room %%",
+      "",
+      "Room reply",
+      "",
+      "### T003 · @Architect · 2027-01-02 22:15",
+      "%% ap:turn=codex_line_99 | from=@Architect | provider=codex | origin=external %%",
+      "",
+      "External terminal reply",
+      "",
+      "---",
+      "",
+      "## @me",
+      "",
+      "- [ ] 发送给 @Architect",
+    ].join("\n");
+
+    const ranges = computeSyncedTurnCollapseRanges(threadDoc);
+    expect(ranges.map((r) => ({ code: r.code, origin: r.origin, sourceLabel: r.sourceLabel }))).toEqual([
+      { code: "T002", origin: "room", sourceLabel: "Agent Post Dev" },
+      { code: "T003", origin: "external", sourceLabel: undefined },
+    ]);
+    expect(threadDoc.slice(ranges[0].from, ranges[0].to)).toContain("Room reply");
+    expect(threadDoc.slice(ranges[0].from, ranges[0].to)).not.toContain("External terminal reply");
+    expect(threadDoc.slice(ranges[1].from, ranges[1].to)).toContain("External terminal reply");
+    expect(threadDoc.slice(ranges[1].from, ranges[1].to)).not.toContain("## @me");
+
+    // Room documents themselves must NOT collapse their own turns
+    const roomDoc = threadDoc.replace("type: agent-thread", "type: agent-room");
+    expect(computeSyncedTurnCollapseRanges(roomDoc)).toEqual([]);
+  });
 });

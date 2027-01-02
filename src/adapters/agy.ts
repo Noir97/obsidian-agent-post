@@ -24,7 +24,7 @@ import {
 } from "./shared/adapterUtils";
 import { runAcpTurn } from "./shared/acpRunner";
 import { WarmJsonRpcPool } from "./rpcPool";
-import { stripEnvelopePrefix } from "../protocol/envelope";
+import { isRoomEnvelope, stripEnvelopePrefix } from "../protocol/envelope";
 import { formatTimestamp } from "../protocol/formatter";
 
 interface AgySummaryRow {
@@ -235,6 +235,7 @@ export class AgyAdapter implements AgentAdapter {
           role: "user",
           text: stripEnvelopePrefix(content),
           timestamp: createdAt,
+          ...(isRoomEnvelope(content) ? { fromRoom: true } : {}),
         });
       } else if (type === "PLANNER_RESPONSE") {
         const content =

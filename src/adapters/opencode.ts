@@ -18,7 +18,7 @@ import {
 import { WarmJsonRpcPool } from "./rpcPool";
 import { sliceExternalTurns } from "./shared/adapterUtils";
 import { listAcpSessions, runAcpTurn } from "./shared/acpRunner";
-import { stripEnvelopePrefix } from "../protocol/envelope";
+import { isRoomEnvelope, stripEnvelopePrefix } from "../protocol/envelope";
 import { formatTimestamp } from "../protocol/formatter";
 
 /**
@@ -277,6 +277,7 @@ export function parseOpenCodeExportTurns(rawJson: string): ExternalTurn[] {
       role: role === "user" ? "user" : "assistant",
       text: role === "user" ? stripEnvelopePrefix(combined) : combined,
       timestamp: ts,
+      ...(role === "user" && isRoomEnvelope(combined) ? { fromRoom: true } : {}),
     });
   }
 

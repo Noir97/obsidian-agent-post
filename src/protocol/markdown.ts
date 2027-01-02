@@ -81,6 +81,83 @@ export function validateHandle(raw: string): { ok: boolean; normalized: string; 
   return { ok: true, normalized };
 }
 
+const ROOM_BROADCAST_ALL_RE =
+  /(?:^|[\s(\[「（])@(?:all|everyone|所有人|全员)(?=$|[\s，,。.!！?？：:)\]」】])/iu;
+
+/**
+ * Extracts Room participant handles explicitly `@`-mentioned in the user's draft text
+ * (ignoring fenced code blocks and `>` blockquotes so pasted quotes never hijack routing).
+ * Returns `{ targets: [], isBroadcastAll: false }` when no specific member was addressed.
+ */
+export function extractExplicitRoomMentions(
+  draftText: string,
+  candidateHandles: string[]
+): { targets: string[]; isBroadcastAll: boolean } {
+  if (!draftText.trim() || candidateHandles.length === 0) {
+    return { targets: [], isBroadcastAll: false };
+  }
+
+  const lines = draftText.split(/\r?\n/);
+  const activeLines: string[] = [];
+  let fence: string | null = null;
+  for (const line of lines) {
+    const s = line.trim();
+    if (fence) {
+      if (s.startsWith(fence) && !s.slice(fence.length).trim()) fence = null;
+      continue;
+    }
+    const fm = /^(`{3,}|~{3,})/.exec(s);
+    if (fm) {
+      fence = fm[1];
+      continue;
+    }
+    if (s.startsWith(">")) continue;
+    activeLines.push(line);
+  }
+
+  const cleanText = activeLines.join("\n");
+  if (!cleanText.trim()) {
+    return { targets: [], isBroadcastAll: false };
+  }
+
+  if (ROOM_BROADCAST_ALL_RE.test(cleanText)) {
+    return { targets: [...candidateHandles], isBroadcastAll: true };
+  }
+
+  const sorted = [...candidateHandles]
+    .map((h) => normalizeHandle(h))
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length);
+
+  const matched: string[] = [];
+  const seen = new Set<string>();
+
+  for (let i = 0; i < cleanText.length; i++) {
+    if (cleanText[i] !== "@") continue;
+    // Skip email addresses like `user@example.com`, while allowing Chinese/punctuation before `@` (e.g. `请@Alpha 看一下`)
+    if (i > 0 && /[A-Za-z0-9._%+-]/.test(cleanText[i - 1])) continue;
+
+    const afterAt = cleanText.slice(i + 1);
+    const afterAtLower = afterAt.toLowerCase();
+    for (const handle of sorted) {
+      if (afterAtLower.startsWith(handle.toLowerCase())) {
+        const nextChar = afterAt.slice(handle.length, handle.length + 1);
+        if (MENTION_BOUNDARY_RE.test(nextChar)) {
+          const key = handle.toLowerCase();
+          if (!seen.has(key)) {
+            seen.add(key);
+            matched.push(handle);
+          }
+          i += handle.length;
+          break;
+        }
+      }
+    }
+  }
+
+  return { targets: matched, isBroadcastAll: false };
+}
+
 export function extractHandles(rawHandles: string): string[] {
   const re = new RegExp(`@(${HANDLE_WITH_SPACES})(?=\\s+@|\\s*$)`, "gu");
   const seen = new Set<string>();
@@ -338,6 +415,15 @@ export function scanTriggers(
       draftZone.targets.length === 1
     ) {
       targets = [normalizeHandle(data.handle)];
+    }
+    // In Multi-Agent Rooms with multiple gate targets, narrow delivery to explicitly
+    // `@`-mentioned participants in the draft body (unless `@all` / no explicit mention),
+    // saving tokens while skipped peers catch up lazily on their next turn.
+    if (data.type === "agent-room" && targets.length > 1) {
+      const explicit = extractExplicitRoomMentions(draftZone.draftText, targets);
+      if (!explicit.isBroadcastAll && explicit.targets.length > 0) {
+        targets = explicit.targets;
+      }
     }
     if (targets.length > 0) {
       // Scope draft-gate receiptKey to the current turn slot (next_turn_seq + last preceding

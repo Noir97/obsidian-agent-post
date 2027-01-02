@@ -138,6 +138,10 @@ const ZH = {
   "history.expandAll": "全部展开",
   "history.expandedSummary": "已展开全部 {n} 轮历史对话",
   "history.collapseOlder": "收起旧对话",
+  "history.syncedRoom": "讨论室同步 · {code}{source}",
+  "history.syncedExternal": "外部同步 · {code}{source}",
+  "history.expandOne": "展开",
+  "history.collapseOne": "收起",
   "props.showInternal": "内部字段 ({n})",
   "props.hideInternal": "收起内部字段",
 
@@ -269,7 +273,9 @@ const ZH = {
   "settings.syncIntervalName": "外部会话增量同步间隔（秒）",
   "settings.syncIntervalDesc": "定时从已绑定的外部会话拉取新消息追加到文档（0 表示关闭自动轮询）",
   "settings.autoRelayName": "跨 Agent 自动接力（全局）",
-  "settings.autoRelayDesc": "默认自动委派并回传结果。讨论室中以 @成员 开头的请求也会自动执行，受接力跳数限制。关闭后需手动勾选委派。",
+  "settings.autoRelayDesc": "默认自动委派并回传结果，直到任一方不再 @ 同伴自然结束。关闭后需手动勾选委派。",
+  "settings.maxHopsName": "自动接力最大跳数上限",
+  "settings.maxHopsDesc": "0 表示不限制（默认，适合长程多轮 Coding + Review / Goal 任务）；填写正整数可设置硬上限",
 } as const;
 
 export type MessageKey = keyof typeof ZH;
@@ -397,6 +403,10 @@ const EN: Record<MessageKey, string> = {
   "history.expandAll": "Expand all",
   "history.expandedSummary": "Showing all {n} turns",
   "history.collapseOlder": "Collapse older",
+  "history.syncedRoom": "Room sync · {code}{source}",
+  "history.syncedExternal": "External sync · {code}{source}",
+  "history.expandOne": "Expand",
+  "history.collapseOne": "Collapse",
   "props.showInternal": "Internal ({n})",
   "props.hideInternal": "Hide internal",
 
@@ -528,7 +538,9 @@ const EN: Record<MessageKey, string> = {
   "settings.syncIntervalName": "External Thread Sync Interval (seconds)",
   "settings.syncIntervalDesc": "Periodically pulls new messages from bound external sessions (0 disables polling)",
   "settings.autoRelayName": "Auto Cross-Agent Relay (Global)",
-  "settings.autoRelayDesc": "Automatically delegate and return results within the hop limit. Room replies starting a line with @Member and a request also trigger a handoff. Turn off for manual checkbox approval.",
+  "settings.autoRelayDesc": "Automatically delegate and return results until neither side @-mentions a peer. Turn off for manual checkbox approval.",
+  "settings.maxHopsName": "Auto-Relay Max Hops",
+  "settings.maxHopsDesc": "0 = unlimited (default, ideal for multi-round coding/review & long-running goals); set a positive integer for a hard cap",
 };
 
 export function setUiLocalePreference(pref: LocalePreference): void {

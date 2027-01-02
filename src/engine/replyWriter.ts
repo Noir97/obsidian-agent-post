@@ -16,6 +16,7 @@ import {
   buildWikilink,
   embedIntoDestination,
   formatTimestamp,
+  insertBeforeDraftZone,
   renderNewThreadDocument,
 } from "../protocol/formatter";
 import { hashReceipt } from "../protocol/markdown";
@@ -200,29 +201,58 @@ export class ReplyWriter {
         : committed.updatedMarkdown;
     });
 
-    // Keep the named contact's own Thread ID / fork metadata updated if newly created or forked
+    // Mirror this Agent's own Room reply immediately into its canonical 1-on-1 Thread
+    // (preserving any draft and keeping its status calm so Room unread stays on the Room),
+    // while atomically advancing thread_id / fork / last_synced_turn to prevent duplicate external sync.
     const forkedFrom =
       contact.appSource === "desktop-app" ? contact.threadId : result.forkedFrom;
     if (
       !contact.isBuiltin &&
       contact.filePath &&
-      result.threadId &&
-      (result.threadId !== contact.threadId || Boolean(forkedFrom)) &&
       (await this.vault.exists(contact.filePath))
     ) {
-      await this.vault.process(contact.filePath, (doc) =>
-        updateFrontmatter(doc, {
-          thread_id: result.threadId,
-          ...(forkedFrom
-            ? {
-                forked_from: forkedFrom,
-                app_source: contact.provider === "agy" ? "cli" : undefined,
-                last_synced_turn: result.syncCursor ?? undefined,
-              }
-            : {}),
-          updated: formatTimestamp(),
-        })
-      );
+      const roomJumpLink = `[[${sourcePath.replace(/\.md$/i, "")}#${savedHeading}]]`;
+      await this.vault.process(contact.filePath, (doc) => {
+        const fm = splitFrontmatter(doc).data;
+        // Abort if the contact's Thread was rebound to a different session mid-flight
+        if (
+          fm.thread_id &&
+          contact.threadId &&
+          fm.thread_id !== contact.threadId &&
+          !forkedFrom &&
+          fm.thread_id !== result.threadId
+        ) {
+          return doc;
+        }
+        const existingStatus = fm.status ?? "idle";
+        // Do NOT advance `last_synced_turn` on an existing session during Room mirroring:
+        // external terminal turns (e.g. 101/102) may exist between the old cursor (100)
+        // and this Room turn (103/104). Let ExternalSyncEngine consume 101/102 first,
+        // deduplicate 103/104 via exact ID / Room-origin pair echo, and advance the cursor safely.
+        const safeCursor = forkedFrom ? result.syncCursor : undefined;
+        const mirrored = appendTurnPair({
+          markdown: doc,
+          userPrompt: trigger.prompt,
+          senderHandle: trigger.senderHandle,
+          sourceLink: roomJumpLink,
+          replyHandle: contact.handle,
+          provider: contact.provider,
+          replyText: result.replyText,
+          durationMs: result.durationMs,
+          hydratedLinks: hydratedPaths,
+          toolsUsed: result.toolsUsed,
+          hop: trigger.hop,
+          turnId: result.turnId,
+          syncCursor: safeCursor,
+          origin: "room",
+          newThreadId: result.threadId,
+          forkedFrom,
+          newStatus: existingStatus,
+          replaceDraftZone: false,
+          nextDefaultTarget: `@${contact.handle}`,
+        });
+        return mirrored.updatedMarkdown;
+      });
     }
 
     if (destSpec) {
@@ -246,6 +276,82 @@ export class ReplyWriter {
     }
 
     return savedHeading;
+  }
+
+  /**
+   * Records a hidden machine-only read watermark when a Room participant chooses `[AP_SILENT]`,
+   * avoiding chat spam and Inbox noise while advancing its per-Room read cursor.
+   */
+  async commitRoomSilentRead(opts: {
+    sourcePath: string;
+    contact: AgentContact;
+    result: SendTurnResult;
+    turnSeq?: number;
+    defaultNextTarget: string;
+  }): Promise<void> {
+    const { sourcePath, contact, result, turnSeq, defaultNextTarget } = opts;
+    await this.vault.process(sourcePath, (latest) => {
+      const seq =
+        turnSeq ??
+        Math.max(1, (splitFrontmatter(latest).data.next_turn_seq ?? 2) - 1);
+      const marker = `%% ap:silent=@${contact.handle} | turn=T${String(seq).padStart(3, "0")} %%`;
+      if (latest.includes(marker)) return latest;
+      return insertBeforeDraftZone(latest, marker, {
+        replaceDraftZone: false,
+        nextDefaultTarget: defaultNextTarget,
+      });
+    });
+
+    await this.syncContactThreadBinding(contact, result);
+  }
+
+  private async syncContactThreadBinding(
+    contact: AgentContact,
+    result: SendTurnResult
+  ): Promise<void> {
+    const forkedFrom =
+      contact.appSource === "desktop-app" ? contact.threadId : result.forkedFrom;
+    if (
+      !contact.isBuiltin &&
+      contact.filePath &&
+      result.threadId &&
+      (result.threadId !== contact.threadId || Boolean(forkedFrom)) &&
+      (await this.vault.exists(contact.filePath))
+    ) {
+      await this.vault.process(contact.filePath, (doc) => {
+        const fm = splitFrontmatter(doc).data;
+        if (
+          fm.thread_id &&
+          contact.threadId &&
+          fm.thread_id !== contact.threadId &&
+          !forkedFrom &&
+          fm.thread_id !== result.threadId
+        ) {
+          return doc;
+        }
+        // Only set `last_synced_turn` when establishing a brand-new forked session;
+        // never jump an existing session's external consumption cursor past unsynced turns.
+        const safeCursor = forkedFrom ? result.syncCursor : undefined;
+        const shouldUpdateThreadId = Boolean(
+          result.threadId &&
+            (result.threadId !== fm.thread_id || Boolean(forkedFrom))
+        );
+        if (!shouldUpdateThreadId && !safeCursor) {
+          return doc;
+        }
+        return updateFrontmatter(doc, {
+          ...(shouldUpdateThreadId ? { thread_id: result.threadId } : {}),
+          ...(forkedFrom
+            ? {
+                forked_from: forkedFrom,
+                app_source: contact.provider === "agy" ? "cli" : undefined,
+              }
+            : {}),
+          ...(safeCursor ? { last_synced_turn: safeCursor } : {}),
+          updated: formatTimestamp(),
+        });
+      });
+    }
   }
 
   async commitInlineReply(
