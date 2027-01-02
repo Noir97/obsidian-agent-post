@@ -322,21 +322,41 @@ function formatElapsed(sec: number): string {
   return `${m}m ${String(s).padStart(2, "0")}s`;
 }
 
-function buildActionBarDecorations(
+interface ActionBarFieldState {
+  decorations: DecorationSet;
+  gateLineFrom: number | null;
+  fmEndOffset: number;
+}
+
+function findFrontmatterEndOffset(doc: EditorState["doc"]): number {
+  if (doc.lines < 2 || doc.line(1).text.trim() !== "---") return 0;
+  const maxLines = Math.min(doc.lines, 40);
+  for (let ln = 2; ln <= maxLines; ln++) {
+    if (doc.line(ln).text.trim() === "---") {
+      return doc.line(ln).to;
+    }
+  }
+  return 0;
+}
+
+function buildActionBarState(
   state: EditorState,
   callbacks: ThreadWidgetCallbacks
-): DecorationSet {
+): ActionBarFieldState {
   const filePath = resolveEditorFilePath(state, callbacks);
-  if (!filePath) return Decoration.none;
+  if (!filePath) {
+    return { decorations: Decoration.none, gateLineFrom: null, fmEndOffset: 0 };
+  }
 
   const doc = state.doc;
   const headText = doc.sliceString(0, Math.min(600, doc.length));
   const isThread = headText.includes("type: agent-thread");
   const isRoom = headText.includes("type: agent-room");
   if (!isThread && !isRoom) {
-    return Decoration.none;
+    return { decorations: Decoration.none, gateLineFrom: null, fmEndOffset: 0 };
   }
 
+  const fmEndOffset = findFrontmatterEndOffset(doc);
   const run = callbacks.getActiveRun(filePath);
   const extRun = run ? undefined : callbacks.getExternalRun?.(filePath);
   const remoteOwnerLabel =
@@ -380,25 +400,63 @@ function buildActionBarDecorations(
         side: 1,
       })
     );
+    return {
+      decorations: builder.finish(),
+      gateLineFrom: line.from,
+      fmEndOffset,
+    };
   }
 
-  return builder.finish();
+  return { decorations: builder.finish(), gateLineFrom: null, fmEndOffset };
 }
 
 export function createActionBarField(callbacks: ThreadWidgetCallbacks) {
-  return StateField.define<DecorationSet>({
+  return StateField.define<ActionBarFieldState>({
     create(state) {
-      return buildActionBarDecorations(state, callbacks);
+      return buildActionBarState(state, callbacks);
     },
-    update(decorations, tr) {
+    update(prev, tr) {
       const wantsRefresh = tr.effects.some((e) =>
         e.is(refreshThreadWidgetEffect)
       );
-      if (tr.docChanged || wantsRefresh) {
-        return buildActionBarDecorations(tr.state, callbacks);
+      if (wantsRefresh) {
+        return buildActionBarState(tr.state, callbacks);
       }
-      return decorations;
+      if (!tr.docChanged) {
+        return prev;
+      }
+
+      // Fast-path during normal typing & iOS/macOS CJK IME composition:
+      // if all edits are strictly between frontmatter and the existing bottom gate line
+      // without introducing a new `- [ ]` checkbox gate, map the existing block widget
+      // in O(1) instead of rebuilding the DecorationSet on every composition event.
+      if (prev.gateLineFrom !== null) {
+        const gateFrom = prev.gateLineFrom;
+        const fmEnd = prev.fmEndOffset;
+        let safeToMap = true;
+        tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
+          if (!safeToMap) return;
+          if (fromA <= fmEnd || toA >= gateFrom) {
+            safeToMap = false;
+            return;
+          }
+          const ins = inserted.toString();
+          if (ins.includes("[ ]") || ins.includes("[x]") || ins.includes("[X]")) {
+            safeToMap = false;
+          }
+        });
+        if (safeToMap) {
+          return {
+            decorations: prev.decorations.map(tr.changes),
+            gateLineFrom: tr.changes.mapPos(gateFrom),
+            fmEndOffset: fmEnd,
+          };
+        }
+      }
+
+      return buildActionBarState(tr.state, callbacks);
     },
-    provide: (field) => EditorView.decorations.from(field),
+    provide: (field) =>
+      EditorView.decorations.from(field, (s) => s.decorations),
   });
 }

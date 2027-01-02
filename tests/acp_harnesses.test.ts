@@ -367,3 +367,42 @@ it("starts AGY ACP with automatic permission and the Vault directory for both fu
     agy.dispose();
   }
 });
+
+it("reports explicit permission-denied diagnostics when ACP rejects a tool and ends turn empty", async () => {
+  const pool = new WarmJsonRpcPool(5000, 1);
+  const server = `
+    const send = (m) => console.log(JSON.stringify({ jsonrpc: "2.0", ...m }));
+    let promptId;
+    require("node:readline").createInterface({input:process.stdin}).on("line", line => {
+      const m = JSON.parse(line);
+      if (m.method === "session/prompt") {
+        promptId = m.id;
+        send({id:"p1", method:"session/request_permission", params:{
+          sessionId:"s1",
+          toolCall:{toolCallId:"t1",kind:"execute",title:"Read repo file"},
+          options:[{kind:"reject_once",optionId:"no"},{kind:"allow_once",optionId:"yes"}]
+        }});
+      } else if (!m.method) {
+        send({id:promptId,result:{stopReason:"end_turn"}});
+      } else send({id:m.id,result:{protocolVersion:1,sessionId:"s1"}});
+    });
+  `;
+  try {
+    await expect(
+      runAcpTurn({
+        pool,
+        bin: process.execPath,
+        args: ["-e", server],
+        providerLabel: "Antigravity",
+        request: {
+          cwd: os.tmpdir(),
+          vaultPath: os.tmpdir(),
+          prompt: "read file",
+          permissionMode: "workspace-read",
+        },
+      })
+    ).rejects.toThrow(/权限被当前模式.*workspace-read.*Read repo file/);
+  } finally {
+    pool.disposeAll();
+  }
+});

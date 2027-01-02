@@ -412,13 +412,24 @@ export default class AgentPostPlugin extends Plugin {
           }
         })
       );
+      const lastWidgetMetaSig = new Map<string, string>();
       this.registerEvent(
         this.app.metadataCache.on("changed", (file) => {
           if (file instanceof TFile && file.extension === "md") {
             const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
             if (fm?.type === "agent-thread" || fm?.type === "agent-room") {
               this.fileExplorerBadges.scheduleRefresh();
-              if (this.app.workspace.getActiveFile()?.path === file.path) {
+              const sig = `${String(fm.type ?? "")}|${String(fm.status ?? "")}|${String(fm.host_id ?? "")}|${String(fm.host ?? "")}`;
+              const prevSig = lastWidgetMetaSig.get(file.path);
+              lastWidgetMetaSig.set(file.path, sig);
+              // Only refresh editor action-bar widgets when frontmatter status/host actually
+              // changed — ordinary body typing & iOS CJK IME commits fire `metadataCache.on("changed")`
+              // and must never trigger synthetic CM6 dispatches mid-composition.
+              if (
+                prevSig !== undefined &&
+                prevSig !== sig &&
+                this.app.workspace.getActiveFile()?.path === file.path
+              ) {
                 this.refreshActiveEditorWidgets();
               }
             }
@@ -590,17 +601,30 @@ export default class AgentPostPlugin extends Plugin {
 
   private dispatchEffectToMarkdownLeaves(effect: unknown): void {
     const leaves = this.app.workspace.getLeavesOfType?.("markdown") ?? [];
+    let deferred = false;
     for (const leaf of leaves) {
       const view = leaf.view;
       if (!(view instanceof MarkdownView)) continue;
       const cm = (
-        view.editor as unknown as { cm?: { dispatch: (tr: unknown) => void } }
+        view.editor as unknown as {
+          cm?: { composing?: boolean; dispatch: (tr: unknown) => void };
+        }
       ).cm;
+      if (!cm) continue;
+      // Never dispatch external effects into an active CM6 editor mid-IME composition
+      // (on iOS WKWebView, dispatching while composing breaks Pinyin -> Hanzi & Live Preview).
+      if (cm.composing) {
+        deferred = true;
+        continue;
+      }
       try {
-        cm?.dispatch({ effects: effect });
+        cm.dispatch({ effects: effect });
       } catch {
         // ignore if editor is closing
       }
+    }
+    if (deferred) {
+      window.setTimeout(() => this.dispatchEffectToMarkdownLeaves(effect), 350);
     }
   }
 
@@ -1460,8 +1484,17 @@ export default class AgentPostPlugin extends Plugin {
           }
           this.refreshStatusBar();
           if (this.app.workspace.getActiveFile()?.path === fp) {
-            this.refreshActiveEditorWidgets();
             const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+            const cm = (
+              view?.editor as unknown as {
+                cm?: { hasFocus?: boolean; composing?: boolean };
+              }
+            )?.cm;
+            // On iOS/Android, auto-save fires `vault.on("modify")` while the user is typing/composing.
+            // Do not dispatch CM6 refresh effects into an actively focused mobile editor.
+            if (!cm?.hasFocus && !cm?.composing) {
+              this.refreshActiveEditorWidgets();
+            }
             if (view?.file?.path === fp && view.getMode() === "preview") {
               window.setTimeout(
                 () => this.scrollController.scrollActiveAgentDocToBottom(fp, false),

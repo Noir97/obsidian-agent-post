@@ -106,6 +106,12 @@ export function createExternalUpdateScrollGuard() {
           return;
         }
 
+        // Never interfere during active IME composition (e.g. iOS/macOS Chinese Pinyin -> Hanzi)
+        if (this.view.composing) {
+          this.clearTimers();
+          return;
+        }
+
         let isUserEdit = update.transactions.some(
           (tr) =>
             tr.isUserEvent("input") ||
@@ -115,16 +121,12 @@ export function createExternalUpdateScrollGuard() {
             tr.isUserEvent("move")
         );
 
-        // Fallback for Obsidian smart-Enter / list continuation / CJK IME transactions that
-        // omit CM6's `userEvent: "input"` annotation while the editor is actively focused.
+        // Fallback for Obsidian smart-Enter / list continuation / iOS Chinese Pinyin IME /
+        // voice dictation / paste transactions that omit CM6's `userEvent: "input"` while focused.
         if (!isUserEdit && this.view.hasFocus) {
-          let totalInserted = 0;
-          let totalDeleted = 0;
           let looksProgrammatic = false;
-          update.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
-            totalDeleted += toA - fromA;
+          update.changes.iterChanges((fromA, _toA, _fromB, _toB, inserted) => {
             const ins = inserted.toString();
-            totalInserted += ins.length;
             if (
               ins.includes("%% ap:") ||
               ins.includes("### T") ||
@@ -133,11 +135,7 @@ export function createExternalUpdateScrollGuard() {
               looksProgrammatic = true;
             }
           });
-          if (
-            !looksProgrammatic &&
-            totalInserted <= 32 &&
-            totalDeleted <= 32
-          ) {
+          if (!looksProgrammatic) {
             isUserEdit = true;
           }
         }
@@ -217,7 +215,7 @@ export function createExternalUpdateScrollGuard() {
         this.restoring = true;
 
         const pinOnce = (dispatchScrollIntoView: boolean) => {
-          if (this.userInterrupted) return;
+          if (this.userInterrupted || this.view.composing) return;
           const scroller = this.view.scrollDOM;
           if (!scroller || !scroller.isConnected) return;
 

@@ -144,6 +144,7 @@ export async function runAcpTurn(opts: AcpTurnOptions): Promise<SendTurnResult> 
   };
 
   let cancelling = false;
+  const rejectedPermissions: string[] = [];
   const handlePermissionRequest = (msg: JsonRpcMessage): void => {
     const options = Array.isArray(msg.params?.options)
       ? (msg.params.options as Array<{ optionId?: string; kind?: string }>)
@@ -155,6 +156,16 @@ export async function runAcpTurn(opts: AcpTurnOptions): Promise<SendTurnResult> 
     const chosen = full
       ? option("allow_once") ?? option("allow_always")
       : option("reject_once");
+
+    if (!full) {
+      const toolCall = msg.params?.toolCall as Record<string, unknown> | undefined;
+      const title = String(
+        toolCall?.title ?? toolCall?.kind ?? msg.params?.title ?? "tool"
+      )
+        .replace(/\s+/g, " ")
+        .trim();
+      if (title) rejectedPermissions.push(title);
+    }
 
     sendRpc({
       jsonrpc: "2.0",
@@ -506,7 +517,8 @@ export async function runAcpTurn(opts: AcpTurnOptions): Promise<SendTurnResult> 
       }
 
       if (promptResult?.stopReason === "cancelled") throw new Error("ACP 任务已取消");
-      const replyText = streamedReply.trim();
+      const fallbackResultText = extractAcpResultFallbackText(promptResult);
+      const replyText = (streamedReply.trim() || fallbackResultText).trim();
 
       if (opts.shouldRetryReply?.(replyText)) {
         if (retryCount < 2 && !request.signal?.aborted) {
@@ -537,12 +549,18 @@ export async function runAcpTurn(opts: AcpTurnOptions): Promise<SendTurnResult> 
       }
 
       if (!replyText) {
+        if (rejectedPermissions.length > 0) {
+          throw new Error(
+            `${providerLabel} 权限被当前模式（${request.permissionMode}）拒绝（${rejectedPermissions[0]}），请在设置中将权限模式设为「完全访问 (full)」后重试。`
+          );
+        }
         const stopReason = String(promptResult?.stopReason ?? "unknown");
-        throw new Error(
-          `${providerLabel} ACP 未返回有效回复文本（${
-            stderrBuf.trim() || `stopReason=${stopReason}`
-          }）。`
-        );
+        const detail =
+          stderrBuf.trim() ||
+          (toolsUsed.length > 0
+            ? `stopReason=${stopReason}, 已执行 ${toolsUsed.length} 次工具调用`
+            : `stopReason=${stopReason}`);
+        throw new Error(`${providerLabel} ACP 未返回有效回复文本（${detail}）。`);
       }
 
       finished = true;
@@ -593,6 +611,33 @@ export async function runAcpTurn(opts: AcpTurnOptions): Promise<SendTurnResult> 
       worker = null;
     }
   }
+}
+
+function extractAcpResultFallbackText(
+  result: Record<string, unknown> | undefined
+): string {
+  if (!result) return "";
+  if (typeof result.text === "string" && result.text.trim()) {
+    return result.text.trim();
+  }
+  if (typeof result.output === "string" && result.output.trim()) {
+    return result.output.trim();
+  }
+  if (Array.isArray(result.content)) {
+    const parts: string[] = [];
+    for (const item of result.content) {
+      if (
+        item &&
+        typeof item === "object" &&
+        (item as Record<string, unknown>).type === "text" &&
+        typeof (item as Record<string, unknown>).text === "string"
+      ) {
+        parts.push(String((item as Record<string, unknown>).text));
+      }
+    }
+    return parts.join("").trim();
+  }
+  return "";
 }
 
 export function buildAcpPromptItems(
